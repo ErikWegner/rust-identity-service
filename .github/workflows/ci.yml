@@ -21,8 +21,6 @@ jobs:
   test:
     name: Test Suite
     runs-on: ubuntu-latest
-    env:
-      RIDSER_TEST_REDIS_URL: "redis://redis:6379"
     container: rust:1.100.1
     services:
       # Label used to access the service container
