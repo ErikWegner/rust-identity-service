@@ -13,6 +13,7 @@ use rand::prelude::*;
 use serde::{Deserialize, Serialize};
 use tower_sessions_redis_store::fred::clients::Pool;
 
+mod backchannel;
 mod callback;
 mod csrftoken;
 mod forwardauth;
@@ -33,10 +34,11 @@ pub(crate) use logout::LogoutBehavior;
 pub(crate) use oidcclient::OIDCClient;
 pub(crate) use refresh::RefreshLockManager;
 
+use self::backchannel::BackchannelState;
 use self::logout::logout_callback;
 use self::{
-    callback::callback, csrftoken::csrftoken, forwardauth::forwardauth, login::login,
-    logout::logout, refresh::refresh, status::status,
+    backchannel::backchannel_logout, callback::callback, csrftoken::csrftoken,
+    forwardauth::forwardauth, login::login, logout::logout, refresh::refresh, status::status,
 };
 
 #[derive(Debug, Clone)]
@@ -70,6 +72,10 @@ pub(crate) struct SessionTokens {
     id_token: String,
     expires_at: SystemTime,
     refresh_expires_at: SystemTime,
+    /// Keycloak (OP) session id from the ID token `sid` claim, used for
+    /// backchannel logout matching. Absent for tokens issued without it.
+    #[serde(default)]
+    sid: Option<String>,
 }
 
 impl SessionTokens {
@@ -79,6 +85,7 @@ impl SessionTokens {
         id_token: &CoreIdToken,
         expires_at: SystemTime,
         refresh_expires_at: SystemTime,
+        sid: Option<String>,
     ) -> Self {
         Self {
             access_token: access_token.secret().to_string(),
@@ -86,6 +93,7 @@ impl SessionTokens {
             id_token: id_token.to_string(),
             expires_at,
             refresh_expires_at,
+            sid,
             // expires_at: now + Duration::from_secs(expires_in as u64),
             // refresh_expires_at: now + Duration::from_secs(refresh_expires_in as u64),
         }
@@ -93,6 +101,10 @@ impl SessionTokens {
 
     pub(crate) fn access_token(&self) -> &str {
         &self.access_token
+    }
+
+    pub(crate) fn sid(&self) -> Option<&str> {
+        self.sid.as_deref()
     }
 
     pub(crate) fn refresh_token(&self) -> Option<String> {
@@ -160,11 +172,21 @@ impl FromRef<AppConfigurationState> for CallbackState {
     }
 }
 
+impl FromRef<AppConfigurationState> for BackchannelState {
+    fn from_ref(app_state: &AppConfigurationState) -> Self {
+        Self {
+            oidc_client: app_state.oidc_client.clone(),
+            client: app_state.client.clone(),
+        }
+    }
+}
+
 impl FromRef<AppConfigurationState> for RefreshState {
     fn from_ref(app_state: &AppConfigurationState) -> Self {
         Self {
             refresh_lock: app_state.refresh_lock_manager.clone(),
             client: app_state.oidc_client.clone(),
+            redis: app_state.client.clone(),
         }
     }
 }
@@ -187,7 +209,10 @@ pub(crate) fn auth_routes(
         .route("/status", get(status))
         .route("/logout", get(logout))
         .route("/logoutcallback", get(logout_callback))
-        .layer(session_layer.clone())
+        // Only routes registered above this line get the session layer:
+        // backchannel logout comes from Keycloak without a session cookie.
+        .route_layer(session_layer.clone())
+        .route("/backchannel-logout", post(backchannel_logout))
         .with_state(app_config)
 }
 
@@ -427,6 +452,90 @@ mod tests {
         serde_json::to_string(&token_response).expect("Serialize token response")
     }
 
+    fn resign_jwt_with_extra_claims(
+        jwt: &str,
+        extra_claims: serde_json::Map<String, serde_json::Value>,
+    ) -> String {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+        let mut parts = jwt.split('.');
+        let header = parts.next().expect("jwt header");
+        let payload_b64 = parts.next().expect("jwt payload");
+        let payload = URL_SAFE_NO_PAD
+            .decode(payload_b64)
+            .expect("decode jwt payload");
+        let mut claims: serde_json::Value =
+            serde_json::from_slice(&payload).expect("jwt payload json");
+        claims
+            .as_object_mut()
+            .expect("jwt payload object")
+            .extend(extra_claims);
+
+        let signing_input = format!(
+            "{header}.{}",
+            URL_SAFE_NO_PAD.encode(serde_json::to_string(&claims).expect("serialize claims"))
+        );
+        let rsa_pem = include_bytes!("../../test.pem");
+        let rsa_pem: String = String::from_utf8(rsa_pem.to_vec()).expect("Read test.pem");
+        let signing_key = CoreRsaPrivateSigningKey::from_pem(
+            &rsa_pem,
+            Some(JsonWebKeyId::new("key1".to_string())),
+        )
+        .expect("Invalid RSA private key");
+        let signature = signing_key
+            .sign(
+                &CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
+                signing_input.as_bytes(),
+            )
+            .expect("sign jwt");
+        format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(signature))
+    }
+
+    fn oidc_token_with_sid(
+        issuer: &str,
+        client_id: &str,
+        nonce: &str,
+        sid: Option<&str>,
+    ) -> String {
+        oidc_token_with_sid_sub(issuer, client_id, nonce, sid, None)
+    }
+
+    fn oidc_token_with_sid_sub(
+        issuer: &str,
+        client_id: &str,
+        nonce: &str,
+        sid: Option<&str>,
+        sub: Option<&str>,
+    ) -> String {
+        let body = oidc_token(issuer, client_id, nonce);
+        if sid.is_none() && sub.is_none() {
+            return body;
+        }
+        let mut extra_claims = serde_json::Map::new();
+        if let Some(sid) = sid {
+            extra_claims.insert("sid".to_string(), json!(sid));
+        }
+        if let Some(sub) = sub {
+            extra_claims.insert("sub".to_string(), json!(sub));
+        }
+        let mut response: serde_json::Value =
+            serde_json::from_str(&body).expect("token response json");
+        let id_token = response
+            .get("id_token")
+            .and_then(|t| t.as_str())
+            .expect("id_token field")
+            .to_string();
+        let new_id_token = resign_jwt_with_extra_claims(&id_token, extra_claims);
+        response
+            .as_object_mut()
+            .expect("token response object")
+            .insert(
+                "id_token".to_string(),
+                serde_json::Value::String(new_id_token),
+            );
+        serde_json::to_string(&response).expect("Serialize token response")
+    }
+
     pub struct MockSetup {
         client_id: String,
         cookie_name: String,
@@ -438,6 +547,22 @@ mod tests {
     }
 
     impl MockSetup {
+        pub(crate) fn redis_pool(&self) -> Pool {
+            self.redis_pool.clone()
+        }
+
+        pub(crate) fn issuer_url(&self) -> &str {
+            &self.issuer_url
+        }
+
+        pub(crate) fn oidc_client(&self) -> Arc<OIDCClient> {
+            self.oidc_client.clone()
+        }
+
+        pub(crate) fn cookie_name(&self) -> &str {
+            &self.cookie_name
+        }
+
         pub(crate) async fn new() -> Self {
             let _b = GLOBAL_LOGGER_SETUP.clone();
             let mock_server = MockServer::start().await;
@@ -559,7 +684,40 @@ mod tests {
                 .await;
         }
 
+        pub async fn setup_refresh_token_response_with_sid(&self, sid: Option<&str>) {
+            // Wiremock serves the first-mounted matching mock; reset so this
+            // token response wins over the login-flow one mounted earlier.
+            // Discovery/JWKS mocks are no longer needed (snapshotted at build).
+            self.mock_server.reset().await;
+            Mock::given(method("POST"))
+                .and(path("/testing-issuer/token"))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(
+                    oidc_token_with_sid(&self.issuer_url, &self.client_id, "refresh nonce", sid),
+                    "application/json",
+                ))
+                .mount(&self.mock_server)
+                .await;
+        }
+
         pub async fn setup_authenticated_state(&self, app: &mut Router) -> String {
+            self.setup_authenticated_state_with_sid(app, None).await
+        }
+
+        pub async fn setup_authenticated_state_with_sid(
+            &self,
+            app: &mut Router,
+            sid: Option<&str>,
+        ) -> String {
+            self.setup_authenticated_state_with_sid_sub(app, sid, None)
+                .await
+        }
+
+        pub async fn setup_authenticated_state_with_sid_sub(
+            &self,
+            app: &mut Router,
+            sid: Option<&str>,
+            sub: Option<&str>,
+        ) -> String {
             // Call login to create a session
             let login_request = Request::builder()
                 .uri("/auth/login?app_uri=http%3A%2F%2Fexample.com&redirect_uri=http%3A%2F%2Fexample.org%2F&scope=openid")
@@ -625,11 +783,15 @@ mod tests {
                 .expect("Login response should have a session cookie");
 
             // prepare mock server for token exchange
+            // Wiremock serves the first-mounted matching mock; reset so this
+            // token response wins over any mounted by a previous login.
+            // Discovery/JWKS mocks are no longer needed (snapshotted at build).
+            self.mock_server.reset().await;
             let code = random_alphanumeric_string(32);
             Mock::given(method("POST"))
                 .and(path("/testing-issuer/token"))
                 .respond_with(ResponseTemplate::new(200).set_body_raw(
-                    oidc_token(&self.issuer_url, &self.client_id, &nonce),
+                    oidc_token_with_sid_sub(&self.issuer_url, &self.client_id, &nonce, sid, sub),
                     "application/json",
                 ))
                 .mount(&self.mock_server)

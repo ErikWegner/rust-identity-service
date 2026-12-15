@@ -234,7 +234,7 @@ mod tests {
         if let Some(auth_header) = auth_header {
             return auth_header.to_str().unwrap().starts_with("Bearer ");
         }
-        return false;
+        false
     }
 
     #[tokio::test]

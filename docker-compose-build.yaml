@@ -1,6 +1,6 @@
 services:
   ridser:
-    image: erikwegner/ridser
+    image: erikwegner/rust-identity-service
     build: .
     depends_on:
       - redis
@@ -39,7 +39,7 @@ services:
     image: erikwegner/rsecho:release-1.0.0
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.7.0
+    image: quay.io/keycloak/keycloak:26.8.2
     command:
       - start-dev
       - --import-realm
