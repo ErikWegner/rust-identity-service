@@ -94,7 +94,7 @@ pub(crate) async fn redis_cons(connection_url: &str) -> Result<(RedisStore<Pool>
     let _redis_conn = pool.connect();
     pool.wait_for_connect()
         .await
-        .context("Initial connection attempt to redis")?;
+        .with_context(|| format!("Initial connection attempt to redis: {connection_url}"))?;
 
     let session_store = RedisStore::new(pool.clone());
     Ok((session_store, pool))
