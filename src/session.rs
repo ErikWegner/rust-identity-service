@@ -250,7 +250,7 @@ mod tests {
 
     async fn test_pool() -> Pool {
         let url = std::env::var("RIDSER_TEST_REDIS_URL")
-            .unwrap_or_else(|_| "redis://127.0.0.1:6379/".to_string());
+            .unwrap_or_else(|_| "redis://redis:6379".to_string());
         let (_, pool) = redis_cons(&url).await.expect("redis connection");
         pool
     }

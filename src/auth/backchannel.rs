@@ -805,7 +805,7 @@ mod tests {
         )
         .expect("create broken pool");
         let redis_url = std::env::var("RIDSER_TEST_REDIS_URL")
-            .unwrap_or_else(|_| "redis://127.0.0.1:6379/".to_string());
+            .unwrap_or_else(|_| "redis://redis:6379".to_string());
         let (session_store, _working_pool) = redis_cons(&redis_url).await.expect("working redis");
         let session_setup = SessionSetup {
             secret: random_alphanumeric_string(64),
