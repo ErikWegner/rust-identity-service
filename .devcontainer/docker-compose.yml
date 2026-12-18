@@ -1,7 +1,7 @@
 services:
   ridser:
     # https://mcr.microsoft.com/v2/vscode/devcontainers/rust/tags/list
-    image: mcr.microsoft.com/devcontainers/rust:1-1-bullseye
+    image: mcr.microsoft.com/devcontainers/rust:2.0.7-1-trixie
     ports:
       # Publish keycloak here, because network stack is shared
       - "8101:8101"
@@ -18,7 +18,7 @@ services:
     image: erikwegner/rsecho:release-1.0.0
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.7.0
+    image: quay.io/keycloak/keycloak:26.8.2
     command:
       - start-dev
       - --import-realm

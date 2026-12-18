@@ -678,6 +678,7 @@
       "post.logout.redirect.uris" : "https://localhost:3000/auth/logoutcallback",
       "oauth2.device.authorization.grant.enabled" : "false",
       "backchannel.logout.revoke.offline.tokens" : "false",
+      "backchannel.logout.url" : "http://ridser:3000/auth/backchannel-logout",
       "saml.server.signature.keyinfo.ext" : "false",
       "use.refresh.tokens" : "true",
       "oidc.ciba.grant.enabled" : "false",

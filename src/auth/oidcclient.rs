@@ -4,22 +4,27 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
-use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD},
+};
 use oauth2::{EndpointMaybeSet, EndpointNotSet, EndpointSet, basic::BasicTokenType};
 use openidconnect::{
     AccessTokenHash, AuthUrl, AuthorizationCode, ClientId, ClientSecret, CsrfToken,
-    EmptyAdditionalClaims, EmptyExtraTokenFields, IdTokenFields, IssuerUrl, Nonce,
+    EmptyAdditionalClaims, EmptyExtraTokenFields, IdTokenFields, IssuerUrl, JsonWebKeySet, Nonce,
     OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, RefreshToken, Scope,
     StandardTokenResponse, TokenResponse,
     core::{
-        CoreAuthenticationFlow, CoreClient, CoreGenderClaim, CoreJweContentEncryptionAlgorithm,
-        CoreJwsSigningAlgorithm, CoreProviderMetadata,
+        CoreAuthenticationFlow, CoreClient, CoreGenderClaim, CoreJsonWebKey,
+        CoreJweContentEncryptionAlgorithm, CoreJwsSigningAlgorithm, CoreProviderMetadata,
     },
 };
 use serde::{Deserialize, Serialize};
 use tracing::{debug, trace};
 
-use super::{AuthorizeData, SessionTokens, callback::TokenExchangeData};
+use super::{
+    AuthorizeData, SessionTokens, backchannel::LogoutTokenClaims, callback::TokenExchangeData,
+};
 
 type KeycloakTokenResponse = StandardTokenResponse<
     IdTokenFields<
@@ -49,6 +54,13 @@ pub struct AuthorizeRequestData {
 #[derive(Debug, Clone)]
 pub struct OIDCClient {
     http_client: oauth2::reqwest::Client,
+    // Discovery snapshot used to verify backchannel logout tokens. Same
+    // staleness as ID token verification: rotating issuer keys requires a
+    // restart of this service.
+    issuer_url: String,
+    client_id: String,
+    jwks: JsonWebKeySet<CoreJsonWebKey>,
+    id_token_signing_algs: Vec<CoreJwsSigningAlgorithm>,
     client: CoreClient<
         EndpointSet,
         EndpointNotSet,
@@ -57,6 +69,13 @@ pub struct OIDCClient {
         EndpointMaybeSet,
         EndpointMaybeSet,
     >,
+}
+
+fn jwt_sid(jwt: &str) -> Option<String> {
+    let payload = jwt.split('.').nth(1)?;
+    let payload = URL_SAFE_NO_PAD.decode(payload).ok()?;
+    let claims: serde_json::Value = serde_json::from_slice(&payload).ok()?;
+    claims.get("sid")?.as_str().map(str::to_string)
 }
 
 fn jwt_exp(jwt: &str) -> Result<u64> {
@@ -95,6 +114,7 @@ fn token_response_to_session_tokens(
         id_token,
         expires_at,
         refresh_expires_at,
+        jwt_sid(&id_token.to_string()),
     ))
 }
 
@@ -138,6 +158,10 @@ impl OIDCClient {
             );
         }
 
+        let jwks = provider_metadata.jwks().clone();
+        let id_token_signing_algs = provider_metadata
+            .id_token_signing_alg_values_supported()
+            .clone();
         let client = CoreClient::from_provider_metadata(
             provider_metadata,
             ClientId::new(client_id.to_string()),
@@ -146,6 +170,10 @@ impl OIDCClient {
         Ok(OIDCClient {
             client,
             http_client,
+            issuer_url: issuer_url.to_string(),
+            client_id: client_id.to_string(),
+            jwks,
+            id_token_signing_algs,
         })
     }
 
@@ -245,6 +273,16 @@ impl OIDCClient {
 
         token_response_to_session_tokens(&token_response)
             .map(|tr| (tr, claims.subject().to_string()))
+    }
+
+    pub(crate) fn verify_logout_token(&self, token: &str) -> Result<LogoutTokenClaims> {
+        super::backchannel::verify_logout_token(
+            token,
+            &self.issuer_url,
+            &self.client_id,
+            &self.jwks,
+            &self.id_token_signing_algs,
+        )
     }
 
     pub(crate) async fn refresh_token(&self, refresh_token: &str) -> Result<SessionTokens> {

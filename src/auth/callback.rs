@@ -15,7 +15,7 @@ use tracing::{error, info};
 use crate::{
     auth::{LoginCallbackSessionParameters, OIDCClient},
     session::{
-        SESSION_KEY_CSRF_TOKEN, SESSION_KEY_JWT, SESSION_KEY_USERID,
+        SESSION_KEY_CSRF_TOKEN, SESSION_KEY_JWT, SESSION_KEY_USERID, index_session,
         purge_store_and_regenerate_session,
     },
 };
@@ -44,6 +44,10 @@ pub(super) async fn callback_post_token_exchange(
     userid: String,
 ) {
     purge_store_and_regenerate_session(session, pool.next()).await;
+
+    if let Some(session_id) = session.id() {
+        index_session(&pool, &session_id.to_string(), &userid, jwt.sid()).await;
+    }
 
     let _ = session.insert(SESSION_KEY_JWT, jwt).await;
     let _ = session
@@ -201,6 +205,38 @@ mod tests {
             cookie1.to_str().unwrap(),
             cookie2.to_str().unwrap(),
             "Second cookie should be different"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_login_indexes_session_by_sid_and_sub() {
+        use tower_sessions_redis_store::fred::prelude::*;
+
+        // Arrange
+        let m = MockSetup::new().await;
+        let mut app = m.router();
+        let sid = format!("sid-{}", random_alphanumeric_string(12));
+        let _cookie = m
+            .setup_authenticated_state_with_sid(&mut app, Some(&sid))
+            .await;
+
+        // Act
+        let pool = m.redis_pool();
+        let client = pool.next();
+        let by_sid: Vec<String> = client
+            .smembers(format!("ridser:backchannel:sid:{sid}"))
+            .await
+            .expect("smembers by sid");
+        let by_sub: Vec<String> = client
+            .smembers("ridser:backchannel:sub:5f83e0ca-2b8e-4e8c-ba0a-f80fe9bc3632".to_string())
+            .await
+            .expect("smembers by sub");
+
+        // Assert
+        assert_eq!(by_sid.len(), 1, "sid index should contain the new session");
+        assert!(
+            by_sub.contains(&by_sid[0]),
+            "sub index should contain the same session id"
         );
     }
 }

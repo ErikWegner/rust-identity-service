@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use axum::{
     Extension, Router,
     body::Body,
@@ -45,11 +45,33 @@ pub(crate) struct ExtraProxyRoute {
     target: String,
 }
 
+fn build_tls_config_from_native_roots() -> Result<rustls::ClientConfig> {
+    let mut roots = rustls::RootCertStore::empty();
+    let cert_result = rustls_native_certs::load_native_certs();
+
+    for cert in cert_result.certs {
+        roots.add(cert)?;
+    }
+
+    if roots.is_empty() {
+        bail!("No root certificates found.")
+    }
+
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let config = rustls::ClientConfig::builder_with_provider(provider.into())
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+
+    Ok(config)
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ProxyConfig {
     base_url: String,
     pub(crate) cookie_name: String,
     extra_routes: Vec<ExtraProxyRoute>,
+    client_config: rustls::ClientConfig,
 }
 
 impl ProxyConfig {
@@ -87,8 +109,10 @@ impl ProxyConfig {
                 })
             })
             .collect();
+        let client_config = build_tls_config_from_native_roots()?;
         Ok(Self {
             base_url,
+            client_config,
             cookie_name: cookie_name.to_string(),
             extra_routes,
         })
@@ -157,8 +181,7 @@ fn api_proxy(
         debug!("Adding extra route: {:?}", er);
     });
     let proxy_client_https = hyper_rustls::HttpsConnectorBuilder::new()
-        .with_native_roots()
-        .context("Certificate roots")?
+        .with_tls_config(proxy_config.client_config.clone())
         .https_or_http()
         .enable_http1()
         .build();
