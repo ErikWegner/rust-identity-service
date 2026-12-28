@@ -33,7 +33,7 @@ fn prepare() -> broadcast::Sender<()> {
 async fn await_signal(mut rx: broadcast::Receiver<()>) {
     loop {
         match rx.recv().await {
-            Ok(ev) => break,
+            Ok(_) => break,
             Err(broadcast::error::RecvError::Closed) => break,
             Err(broadcast::error::RecvError::Lagged(_)) => {}
         }
@@ -167,10 +167,14 @@ pub async fn run_ridser() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("💈 Listening on http://{}", &bind_addr);
 
     let t = prepare();
+    let app_service = app?.into_make_service();
 
-    axum::serve(listener, app?.into_make_service())
-        .with_graceful_shutdown(await_signal(t.subscribe()))
-        .await
-        .context("error running server")?;
+    let handle1 = tokio::spawn(async move {
+        axum::serve(listener, app_service)
+            .with_graceful_shutdown(await_signal(t.subscribe()))
+            .await
+            .context("error running server")
+    });
+    let _ = handle1.await?;
     Ok(())
 }
