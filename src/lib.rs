@@ -160,8 +160,8 @@ pub async fn run_ridser() -> Result<(), Box<dyn std::error::Error>> {
 
     let app = app(&session_layer, Arc::new(proxy_config), client, app_config);
 
-    let listener = http::port_listener().await?;
-    let bind_addr = listener
+    let public_routes_listener = http::port_listener("RIDSER_BIND_PORT").await?;
+    let bind_addr = public_routes_listener
         .local_addr()
         .context("Retrieve listening address")?;
 
@@ -170,7 +170,7 @@ pub async fn run_ridser() -> Result<(), Box<dyn std::error::Error>> {
 
     let handle1 = tokio::spawn(async move {
         tracing::info!("💈 Listening on http://{}", &bind_addr);
-        axum::serve(listener, app_service)
+        axum::serve(public_routes_listener, app_service)
             .with_graceful_shutdown(await_signal(t.subscribe()))
             .await
             .context("error running server")

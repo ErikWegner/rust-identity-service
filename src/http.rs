@@ -119,11 +119,11 @@ impl ProxyConfig {
     }
 }
 
-pub(crate) async fn port_listener() -> Result<tokio::net::TcpListener> {
-    let port_str = dotenvy::var("RIDSER_BIND_PORT").unwrap_or_else(|_| String::from("3000"));
+pub(crate) async fn port_listener(varname: &str) -> Result<tokio::net::TcpListener> {
+    let port_str = dotenvy::var(varname).unwrap_or_else(|_| String::from("3000"));
     let port_parsed = port_str
         .parse::<u16>()
-        .context("RIDSER_BIND_PORT must be a number between 1 and 65535")?;
+        .with_context(|| format!("{varname} must be a number between 1 and 65535"))?;
 
     // Try to bind to a IPv6 address if available, falling back to IPv4
 
