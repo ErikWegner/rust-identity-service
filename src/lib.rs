@@ -164,12 +164,12 @@ pub async fn run_ridser() -> Result<(), Box<dyn std::error::Error>> {
     let bind_addr = listener
         .local_addr()
         .context("Retrieve listening address")?;
-    tracing::info!("💈 Listening on http://{}", &bind_addr);
 
     let t = prepare();
     let app_service = app?.into_make_service();
 
     let handle1 = tokio::spawn(async move {
+        tracing::info!("💈 Listening on http://{}", &bind_addr);
         axum::serve(listener, app_service)
             .with_graceful_shutdown(await_signal(t.subscribe()))
             .await
