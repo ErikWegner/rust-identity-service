@@ -2,7 +2,7 @@ use std::{env, sync::Arc};
 
 use anyhow::{Context, Result};
 use session::{SameSiteSetting, SessionSetup};
-use tokio::signal;
+use tokio::{signal, sync::broadcast};
 use tracing::{debug, warn};
 
 use crate::{
@@ -19,6 +19,26 @@ mod http;
 mod monitoring;
 mod session;
 
+fn prepare() -> broadcast::Sender<()> {
+    let (tx, _) = broadcast::channel::<()>(3);
+    let tx2 = tx.clone();
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        let _ = tx2.send(());
+    });
+
+    tx
+}
+
+async fn await_signal(mut rx: broadcast::Receiver<()>) {
+    loop {
+        match rx.recv().await {
+            Ok(ev) => break,
+            Err(broadcast::error::RecvError::Closed) => break,
+            Err(broadcast::error::RecvError::Lagged(_)) => {}
+        }
+    }
+}
 async fn shutdown_signal() {
     let ctrl_c = async {
         signal::ctrl_c()
@@ -146,8 +166,10 @@ pub async fn run_ridser() -> Result<(), Box<dyn std::error::Error>> {
         .context("Retrieve listening address")?;
     tracing::info!("💈 Listening on http://{}", &bind_addr);
 
+    let t = prepare();
+
     axum::serve(listener, app?.into_make_service())
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(await_signal(t.subscribe()))
         .await
         .context("error running server")?;
     Ok(())

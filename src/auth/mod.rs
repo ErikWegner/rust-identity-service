@@ -201,7 +201,7 @@ pub(crate) fn auth_routes(
     app_config: AppConfigurationState,
 ) -> Router {
     Router::new()
-        .route("/", get(forwardauth))
+        .route("/", get(forwardauth)) // TODO: change
         .route("/login", get(login))
         .route("/callback", get(callback))
         .route("/refresh", post(refresh))
