@@ -35,7 +35,7 @@ substitute their own externally reachable URL.
 
 ## Configuration parameters
 
-`RIDSER_DANGER_ACCEPT_INVALID_CERTS`: Accept any certificate when proxying requests.
+`RIDSER_DANGER_ACCEPT_INVALID_CERTS`: Accept any certificate when conneting to the identity provider.
 
 ## Reexport keycloak realm
 
