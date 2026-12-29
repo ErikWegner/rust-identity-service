@@ -15,7 +15,7 @@ use axum::{
         header::{AUTHORIZATION, COOKIE, HOST},
     },
     response::{IntoResponse, Response},
-    routing::delete,
+    routing::{delete, get},
 };
 use axum_extra::extract::CookieJar;
 use axum_macros::debug_handler;
@@ -27,7 +27,7 @@ use tower_sessions_redis_store::fred::clients::Pool;
 use tracing::{debug, error, warn};
 
 use crate::{
-    auth::{AppConfigurationState, SessionTokens, auth_routes},
+    auth::{AppConfigurationState, SessionTokens, auth_routes, forwardauth},
     monitoring::health_routes,
     session::{RidserSessionLayer, SESSION_KEY_CSRF_TOKEN, SESSION_KEY_JWT},
 };
@@ -123,7 +123,7 @@ pub(crate) async fn port_listener(varname: &str) -> Result<tokio::net::TcpListen
     let port_str = dotenvy::var(varname).unwrap_or_else(|_| String::from("3000"));
     let port_parsed = port_str
         .parse::<u16>()
-        .with_context(|| format!("{varname} must be a number between 1 and 65535"))?;
+        .with_context(|| format!("{varname} must be a number between 0 and 65535"))?;
 
     // Try to bind to a IPv6 address if available, falling back to IPv4
 
@@ -142,7 +142,7 @@ pub(crate) async fn port_listener(varname: &str) -> Result<tokio::net::TcpListen
         port_parsed,
     ))
     .await
-    .context("Failed to bind to the specified address and port")
+    .with_context(|| format!("Failed to bind to the specified address and port {port_parsed}"))
 }
 
 fn walk_dir(path: &str) -> Result<Vec<PathBuf>> {
@@ -298,15 +298,27 @@ async fn proxy(
         .into_response())
 }
 
-pub(crate) fn app(
+pub(crate) fn non_public_router(
+    client: Pool,
+    session_layer: &RidserSessionLayer,
+    app_config: AppConfigurationState,
+) -> Result<Router> {
+    let app_health = health_routes(client.clone());
+    Ok(Router::new().nest("/app", app_health).nest(
+        "/auth",
+        Router::new()
+            .route("/", get(forwardauth))
+            .route_layer(session_layer.clone())
+            .with_state(app_config),
+    ))
+}
+
+pub(crate) fn public_router(
     session_layer: &RidserSessionLayer,
     proxy_config: Arc<ProxyConfig>,
-    client: Pool,
     app_config: AppConfigurationState,
 ) -> Result<Router> {
     let spa_apps = walk_dir("files")?;
-
-    let mut app_health = health_routes(client.clone());
 
     let mut app = Router::new()
         .nest("/api", api_proxy(session_layer, proxy_config.clone())?)
@@ -331,14 +343,10 @@ pub(crate) fn app(
 
         if uri_path == "/" {
             app = app.fallback_service(serve_dir);
-        } else if uri_path == "/app" {
-            app_health = app_health.fallback_service(serve_dir);
         } else {
             app = app.nest_service(&uri_path, serve_dir);
         }
     }
-
-    app = app.nest("/app", app_health);
 
     Ok(app)
 }

@@ -6,6 +6,7 @@ services:
       # Publish keycloak here, because network stack is shared
       - "8101:8101"
       - "3000:3000"
+      - "3009:3009"
     volumes:
       # Mount the root folder that contains .git
       - ..:/workspace:cached

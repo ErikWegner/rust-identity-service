@@ -10,7 +10,7 @@ use crate::{
         AppConfigurationState, ForwardAuthState, LoginAppSettings, LogoutAppSettings,
         LogoutBehavior, OIDCClient, RefreshLockManager,
     },
-    http::{ProxyConfig, app},
+    http::{ProxyConfig, non_public_router, public_router},
     session::redis_cons,
 };
 
@@ -158,23 +158,46 @@ pub async fn run_ridser() -> Result<(), Box<dyn std::error::Error>> {
         }),
     };
 
-    let app = app(&session_layer, Arc::new(proxy_config), client, app_config);
+    let app = public_router(&session_layer, Arc::new(proxy_config), app_config.clone());
+    let non_public_routes = non_public_router(client, &session_layer, app_config)?;
 
     let public_routes_listener = http::port_listener("RIDSER_BIND_PORT").await?;
-    let bind_addr = public_routes_listener
+    let public_routes_bind_addr = public_routes_listener
         .local_addr()
-        .context("Retrieve listening address")?;
+        .context("Retrieve public routes listening address")?;
+
+    let nonpublic_routes_listener = http::port_listener("RIDSER_NONPUBLIC_BIND_PORT").await?;
+    let nonpublic_routes_bind_addr = nonpublic_routes_listener
+        .local_addr()
+        .context("Retrieve nonpublic routes listening address")?;
 
     let t = prepare();
     let app_service = app?.into_make_service();
 
-    let handle1 = tokio::spawn(async move {
-        tracing::info!("💈 Listening on http://{}", &bind_addr);
+    let public_shutdown_signal = await_signal(t.subscribe());
+    let nonpublic_shutdown_signal = await_signal(t.subscribe());
+
+    let nonpublic_routes_handle = tokio::spawn(async move {
+        tracing::info!(
+            "💈 Nonpublic endpoints available at http://{}",
+            &nonpublic_routes_bind_addr
+        );
+        axum::serve(nonpublic_routes_listener, non_public_routes)
+            .with_graceful_shutdown(nonpublic_shutdown_signal)
+            .await
+            .context("error running nonpublic routes server")
+    });
+    let public_routes_handle = tokio::spawn(async move {
+        tracing::info!(
+            "💈 Public endpoints available at http://{}",
+            &public_routes_bind_addr
+        );
         axum::serve(public_routes_listener, app_service)
-            .with_graceful_shutdown(await_signal(t.subscribe()))
+            .with_graceful_shutdown(public_shutdown_signal)
             .await
             .context("error running server")
     });
-    let _ = handle1.await?;
+    let _ = nonpublic_routes_handle.await?;
+    let _ = public_routes_handle.await?;
     Ok(())
 }

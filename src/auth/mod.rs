@@ -27,7 +27,7 @@ use crate::auth::callback::CallbackState;
 use crate::auth::login::LoginState;
 use crate::auth::refresh::RefreshState;
 use crate::session::RidserSessionLayer;
-pub(crate) use forwardauth::ForwardAuthState;
+pub(crate) use forwardauth::{ForwardAuthState, forwardauth};
 pub(crate) use login::LoginAppSettings;
 pub(crate) use logout::LogoutAppSettings;
 pub(crate) use logout::LogoutBehavior;
@@ -37,8 +37,8 @@ pub(crate) use refresh::RefreshLockManager;
 use self::backchannel::BackchannelState;
 use self::logout::logout_callback;
 use self::{
-    backchannel::backchannel_logout, callback::callback, csrftoken::csrftoken,
-    forwardauth::forwardauth, login::login, logout::logout, refresh::refresh, status::status,
+    backchannel::backchannel_logout, callback::callback, csrftoken::csrftoken, login::login,
+    logout::logout, refresh::refresh, status::status,
 };
 
 #[derive(Debug, Clone)]
@@ -201,7 +201,6 @@ pub(crate) fn auth_routes(
     app_config: AppConfigurationState,
 ) -> Router {
     Router::new()
-        .route("/", get(forwardauth)) // TODO: change
         .route("/login", get(login))
         .route("/callback", get(callback))
         .route("/refresh", post(refresh))
