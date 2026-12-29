@@ -7,6 +7,7 @@ services:
       - keycloak
     environment:
       - RIDSER_BIND_PORT=3000
+      - RIDSER_NONPUBLIC_BIND_PORT=3009
       # - RIDSER_BIND_ADDRESS="::"
       - RUST_LOG=ridser=debug,info
       - RIDSER_PROXY_TARGET=http://echo:3000/api
