@@ -65,13 +65,12 @@ pub(crate) async fn forwardauth(
     let needle = forwardauth_config.cookie_name.as_str();
     let remaining_cookies = jar
         .iter()
-        // Filter out cookies that are not valid for the proxy
+        // Filter out cookies that are not valid for the proxy target
         .filter(|h| !h.name().starts_with(needle))
         .cloned()
         .collect::<Vec<_>>();
 
-    let mut headers = req.headers().clone();
-    headers.remove(COOKIE);
+    let mut headers = HeaderMap::new();
     if !remaining_cookies.is_empty() {
         let new_cookie_values = remaining_cookies
             .iter()
@@ -98,7 +97,6 @@ pub(crate) async fn forwardauth(
     }
     headers.remove(HEADER_KEY_CSRF_TOKEN);
 
-    headers.insert(header::CONTENT_TYPE, "text/plain".parse().unwrap());
     Ok((headers, "OK"))
 }
 

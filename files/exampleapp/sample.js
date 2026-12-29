@@ -114,6 +114,7 @@ document.getElementById('echorequest').onclick = () => {
 document.getElementById('forwardauthrequest').onclick = () => {
     const headers = new Headers();
     headers.append('X-CSRF-TOKEN', csrftoken);
+    headers.append('Content-Type', 'application/json');
     fetch('/api/fwauth', {
         method: 'POST',
         headers,
