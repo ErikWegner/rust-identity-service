@@ -119,30 +119,74 @@ impl ProxyConfig {
     }
 }
 
-pub(crate) async fn port_listener(varname: &str) -> Result<tokio::net::TcpListener> {
-    let port_str = dotenvy::var(varname).unwrap_or_else(|_| String::from("3000"));
-    let port_parsed = port_str
-        .parse::<u16>()
-        .with_context(|| format!("{varname} must be a number between 0 and 65535"))?;
+#[derive(Debug)]
+pub(crate) enum Endpoint {
+    Public,
+    Nonpublic,
+}
 
-    // Try to bind to a IPv6 address if available, falling back to IPv4
-
-    let listener = tokio::net::TcpListener::bind(SocketAddr::new(
-        IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED),
-        port_parsed,
-    ))
-    .await;
-
-    if let Ok(listener) = listener {
-        return Ok(listener);
+impl Endpoint {
+    fn port_varname(&self) -> &'static str {
+        match self {
+            Endpoint::Public => "RIDSER_BIND_PORT",
+            Endpoint::Nonpublic => "RIDSER_NONPUBLIC_BIND_PORT",
+        }
     }
 
-    tokio::net::TcpListener::bind(SocketAddr::new(
-        IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
-        port_parsed,
-    ))
-    .await
-    .with_context(|| format!("Failed to bind to the specified address and port {port_parsed}"))
+    fn address_varname(&self) -> &'static str {
+        match self {
+            Endpoint::Public => "RIDSER_BIND_ADDRESS",
+            Endpoint::Nonpublic => "RIDSER_NONPUBLIC_BIND_ADDRESS",
+        }
+    }
+}
+
+pub(crate) async fn port_listener(endpoint: Endpoint) -> Result<tokio::net::TcpListener> {
+    let port_varname = endpoint.port_varname();
+    let port_str = dotenvy::var(port_varname).unwrap_or_else(|_| String::from("3000"));
+    let port_parsed = port_str
+        .parse::<u16>()
+        .with_context(|| format!("{port_varname} must be a number between 0 and 65535"))?;
+
+    let address_varname = endpoint.address_varname();
+    let address_str = dotenvy::var(address_varname).ok().filter(|s| !s.is_empty());
+
+    match address_str {
+        // When an address is given, use its value
+        Some(address) => tokio::net::TcpListener::bind(SocketAddr::new(
+            IpAddr::from_str(&address).with_context(|| {
+                format!("Failed to parse {address_varname} as an interface address")
+            })?,
+            port_parsed,
+        ))
+        .await
+        .with_context(|| {
+            format!("Failed to bind to the specified address {address} and port {port_parsed}")
+        }),
+
+        // Without an address, bind to all interfaces
+        None => {
+            // Try to bind to a IPv6 address if available, falling back to IPv4
+            let listener = tokio::net::TcpListener::bind(SocketAddr::new(
+                IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED),
+                port_parsed,
+            ))
+            .await;
+
+            if let Ok(listener) = listener {
+                return Ok(listener);
+            }
+
+            tokio::net::TcpListener::bind(SocketAddr::new(
+                IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+                port_parsed,
+            ))
+            .await
+            .with_context(|| {
+                format!("Failed to bind to the specified address and port {port_parsed}")
+            })
+        }
+    }
 }
 
 fn walk_dir(path: &str) -> Result<Vec<PathBuf>> {

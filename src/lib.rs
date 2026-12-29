@@ -161,12 +161,12 @@ pub async fn run_ridser() -> Result<(), Box<dyn std::error::Error>> {
     let app = public_router(&session_layer, Arc::new(proxy_config), app_config.clone());
     let non_public_routes = non_public_router(client, &session_layer, app_config)?;
 
-    let public_routes_listener = http::port_listener("RIDSER_BIND_PORT").await?;
+    let public_routes_listener = http::port_listener(http::Endpoint::Public).await?;
     let public_routes_bind_addr = public_routes_listener
         .local_addr()
         .context("Retrieve public routes listening address")?;
 
-    let nonpublic_routes_listener = http::port_listener("RIDSER_NONPUBLIC_BIND_PORT").await?;
+    let nonpublic_routes_listener = http::port_listener(http::Endpoint::Nonpublic).await?;
     let nonpublic_routes_bind_addr = nonpublic_routes_listener
         .local_addr()
         .context("Retrieve nonpublic routes listening address")?;
