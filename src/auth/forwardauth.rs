@@ -4,7 +4,7 @@ use axum::{
     extract::State,
     http::{
         HeaderValue, StatusCode,
-        header::{self, AUTHORIZATION, COOKIE, HeaderMap},
+        header::{AUTHORIZATION, COOKIE, HeaderMap},
     },
     response::{IntoResponse, Response},
 };
@@ -14,7 +14,7 @@ use tower_sessions::Session;
 use tracing::error;
 
 use crate::{
-    auth::SessionTokens,
+    auth::{ExpireCheckResult, SessionTokens},
     http::HEADER_KEY_CSRF_TOKEN,
     session::{SESSION_KEY_CSRF_TOKEN, SESSION_KEY_JWT},
 };
@@ -81,7 +81,9 @@ pub(crate) async fn forwardauth(
         }
     }
 
-    if let Some(session_tokens) = jwt {
+    if let Some(session_tokens) = jwt
+        && session_tokens.access_token_expire_check() == ExpireCheckResult::Valid
+    {
         headers.append(
             AUTHORIZATION,
             HeaderValue::from_bytes(format!("Bearer {}", session_tokens.access_token()).as_bytes())

@@ -65,11 +65,18 @@ impl AuthorizeData {
     }
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) enum ExpireCheckResult {
+    Expired,
+    Valid,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct SessionTokens {
     access_token: String,
     refresh_token: Option<String>,
     id_token: String,
+    /// Unix time stamp when the token is expired.
     expires_at: SystemTime,
     refresh_expires_at: SystemTime,
     /// Keycloak (OP) session id from the ID token `sid` claim, used for
@@ -111,6 +118,7 @@ impl SessionTokens {
         self.refresh_token.as_ref().cloned()
     }
 
+    /// Checks if expires_at is greater than the given threshold
     pub(crate) fn ttl_gt(&self, threshold: u64) -> bool {
         let now = SystemTime::now();
         self.expires_at
@@ -118,6 +126,16 @@ impl SessionTokens {
             .map(|st| st.as_secs())
             .unwrap_or_default()
             > threshold
+    }
+
+    /// Checks if the access_token is expired.
+    pub(crate) fn access_token_expire_check(&self) -> ExpireCheckResult {
+        let now = SystemTime::now();
+        if self.expires_at > now {
+            ExpireCheckResult::Valid
+        } else {
+            ExpireCheckResult::Expired
+        }
     }
 }
 

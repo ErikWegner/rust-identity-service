@@ -27,7 +27,7 @@ use tower_sessions_redis_store::fred::clients::Pool;
 use tracing::{debug, error, warn};
 
 use crate::{
-    auth::{AppConfigurationState, SessionTokens, auth_routes, forwardauth},
+    auth::{AppConfigurationState, ExpireCheckResult, SessionTokens, auth_routes, forwardauth},
     monitoring::health_routes,
     session::{RidserSessionLayer, SESSION_KEY_CSRF_TOKEN, SESSION_KEY_JWT},
 };
@@ -268,7 +268,9 @@ async fn proxy(
     }
 
     let jwt: Option<SessionTokens> = session.get(SESSION_KEY_JWT).await.unwrap_or(None);
-    if let Some(session_tokens) = jwt {
+    if let Some(session_tokens) = jwt
+        && session_tokens.access_token_expire_check() == ExpireCheckResult::Valid
+    {
         req.headers_mut().append(
             AUTHORIZATION,
             HeaderValue::from_bytes(format!("Bearer {}", session_tokens.access_token()).as_bytes())
