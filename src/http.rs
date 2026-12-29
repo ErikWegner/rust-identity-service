@@ -311,7 +311,7 @@ async fn proxy(
         );
     }
 
-    // req.headers_mut().remove(AUTHORIZATION);
+    req.headers_mut().remove(AUTHORIZATION);
     let jwt: Option<SessionTokens> = session.get(SESSION_KEY_JWT).await.unwrap_or(None);
     if let Some(session_tokens) = jwt
         && session_tokens.access_token_expire_check() == ExpireCheckResult::Valid
@@ -400,10 +400,205 @@ pub(crate) fn public_router(
 
 #[cfg(test)]
 mod tests {
+    use std::{sync::Arc, time::SystemTime};
+
+    use axum::{
+        Router,
+        body::Body,
+        http::{
+            Request, StatusCode,
+            header::{AUTHORIZATION, COOKIE, SET_COOKIE},
+        },
+        routing::get,
+    };
+    use tower::ServiceExt;
+    use tower_sessions::Session;
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+    use crate::{
+        auth::SessionTokens,
+        http::{ProxyConfig, api_proxy},
+        session::{RidserSessionLayer, SESSION_KEY_JWT, SameSiteSetting, SessionSetup, redis_cons},
+    };
+
+    const SESSION_SECRET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const COOKIE_NAME: &str = "ridser.test.sid";
+
+    async fn test_session_layer() -> RidserSessionLayer {
+        let redis_url = std::env::var("RIDSER_TEST_REDIS_URL")
+            .unwrap_or_else(|_| "redis://localhost:6379".to_string());
+        let (store, _pool) = redis_cons(&redis_url).await.expect("redis connection");
+        let setup = SessionSetup {
+            secret: SESSION_SECRET.to_string(),
+            cookie_name: COOKIE_NAME.to_string(),
+            cookie_path: "/".to_string(),
+            cookie_domain: None,
+            ttl: Some(time::Duration::new(300, 0)),
+            secure_cookie: true,
+            same_site: SameSiteSetting::None,
+        };
+        setup.get_session_layer(store).expect("session layer")
+    }
+
+    async fn session_cookie_with_expired_jwt(session_layer: &RidserSessionLayer) -> String {
+        async fn set_expired_jwt(session: Session) {
+            let expired_tokens = serde_json::json!({
+                "access_token": "expired-access-token",
+                "refresh_token": null,
+                "id_token": "expired-id-token",
+                "expires_at": serde_json::to_value(SystemTime::UNIX_EPOCH)
+                    .expect("serialize expired timestamp"),
+                "refresh_expires_at": serde_json::to_value(SystemTime::UNIX_EPOCH)
+                    .expect("serialize expired refresh timestamp"),
+            });
+            let tokens: SessionTokens =
+                serde_json::from_value(expired_tokens).expect("deserialize expired session tokens");
+            session
+                .insert(SESSION_KEY_JWT, tokens)
+                .await
+                .expect("insert expired jwt");
+            session.save().await.expect("save session");
+        }
+
+        let session_app = Router::new()
+            .route("/session", get(set_expired_jwt))
+            .layer(session_layer.clone());
+        let response = session_app
+            .oneshot(
+                Request::builder()
+                    .uri("/session")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("session request");
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let set_cookie = response
+            .headers()
+            .get(SET_COOKIE)
+            .expect("session response should set a cookie")
+            .to_str()
+            .expect("set-cookie should be valid utf-8");
+        set_cookie
+            .split(';')
+            .next()
+            .expect("set-cookie should contain a cookie pair")
+            .to_string()
+    }
+
+    /// Case 1: the session contains no JWT at all.
     #[tokio::test]
-    async fn test_does_not_proxy_authentication_header() {
-        todo!(
-            "If the incoming request contains an authentication header, it must not be forwarded"
+    async fn test_does_not_proxy_authentication_header_no_jwt() {
+        // Arrange: a proxy target that records the headers it receives.
+        let mock_server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&mock_server)
+            .await;
+
+        let session_layer = test_session_layer().await;
+        let proxy_config = ProxyConfig::try_init(mock_server.uri(), COOKIE_NAME, vec![])
+            .expect("proxy config should initialize");
+        let app = api_proxy(&session_layer, Arc::new(proxy_config))
+            .expect("proxy router should initialize");
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/test")
+                    .header(AUTHORIZATION, "Bearer incoming-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("proxy request should complete");
+        assert_eq!(response.status(), StatusCode::OK);
+
+        // Assert: the incoming authorization header must not reach the proxy
+        // when there is no valid session token to replace it.
+        let received_requests = mock_server
+            .received_requests()
+            .await
+            .expect("request recording should be enabled");
+        assert_eq!(
+            received_requests.len(),
+            1,
+            "proxy target should have received the request"
+        );
+        let forwarded_auth_headers = received_requests
+            .iter()
+            .enumerate()
+            .filter_map(|(index, received)| {
+                received
+                    .headers
+                    .get(AUTHORIZATION)
+                    .map(|header| (index + 1, header.clone()))
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            forwarded_auth_headers.is_empty(),
+            "incoming authorization header was forwarded without a valid session jwt: {:?}",
+            forwarded_auth_headers
+        );
+    }
+
+    // Case 2: the session contains an expired JWT.
+    #[tokio::test]
+    async fn test_does_not_proxy_authentication_header_expired_jwt() {
+        // Arrange: a proxy target that records the headers it receives.
+        let mock_server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&mock_server)
+            .await;
+
+        let session_layer = test_session_layer().await;
+        let proxy_config = ProxyConfig::try_init(mock_server.uri(), COOKIE_NAME, vec![])
+            .expect("proxy config should initialize");
+        let app = api_proxy(&session_layer, Arc::new(proxy_config))
+            .expect("proxy router should initialize");
+
+        let expired_session_cookie = session_cookie_with_expired_jwt(&session_layer).await;
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/test")
+                    .header(COOKIE, expired_session_cookie)
+                    .header(AUTHORIZATION, "Bearer incoming-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("proxy request should complete");
+        assert_eq!(response.status(), StatusCode::OK);
+
+        // Assert: the incoming authorization header must not reach the proxy
+        // when there is no valid session token to replace it.
+        let received_requests = mock_server
+            .received_requests()
+            .await
+            .expect("request recording should be enabled");
+        assert_eq!(
+            received_requests.len(),
+            1,
+            "proxy target should have received the request"
+        );
+        let forwarded_auth_headers = received_requests
+            .iter()
+            .enumerate()
+            .filter_map(|(index, received)| {
+                received
+                    .headers
+                    .get(AUTHORIZATION)
+                    .map(|header| (index + 1, header.clone()))
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            forwarded_auth_headers.is_empty(),
+            "incoming authorization header was forwarded without a valid session jwt: {:?}",
+            forwarded_auth_headers
         );
     }
 }
