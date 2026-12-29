@@ -27,7 +27,7 @@ http:
   middlewares:
     ridser-forward-auth-middleware:
       forwardAuth:
-        address: "http://ridser:3000/auth"
+        address: "http://ridser:3009/auth"
         authResponseHeaders:
           - "Authorization"
           - "Cookie"
