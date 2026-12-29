@@ -276,12 +276,16 @@ mod tests {
     };
 
     use crate::{
-        auth::{ForwardAuthState, csrftoken::CsrfTokenResponse, refresh::RefreshLockManager},
+        auth::{
+            ForwardAuthState, auth_routes, csrftoken::CsrfTokenResponse,
+            refresh::RefreshLockManager,
+        },
+        http::non_public_router,
         session::{RidserSessionLayer, SessionSetup, redis_cons},
     };
 
     use super::{
-        AppConfigurationState, LoginAppSettings, OIDCClient, auth_routes,
+        AppConfigurationState, LoginAppSettings, OIDCClient,
         logout::{LogoutAppSettings, LogoutBehavior},
         random_alphanumeric_string,
     };
@@ -641,9 +645,9 @@ mod tests {
             }
         }
 
-        pub fn router(&self) -> Router {
+        fn mock_app_config(&self) -> AppConfigurationState {
             let redis_pool = self.redis_pool.clone();
-            let app_config = AppConfigurationState {
+            AppConfigurationState {
                 login_app_settings: Arc::new(LoginAppSettings::new(vec![
                     "http://example.com".to_string(),
                     "http://example.org/my/app/*".to_string(),
@@ -665,8 +669,18 @@ mod tests {
                 forward_auth_state: Arc::new(ForwardAuthState {
                     cookie_name: self.cookie_name.clone(),
                 }),
-            };
+            }
+        }
+        pub fn router(&self) -> Router {
+            let app_config = self.mock_app_config();
             Router::new().nest("/auth", auth_routes(&self.session_layer, app_config))
+        }
+
+        pub fn non_public_router(&self) -> Router {
+            let redis_pool = self.redis_pool.clone();
+            let app_config = self.mock_app_config();
+            non_public_router(redis_pool, &self.session_layer, app_config)
+                .expect("Routes setup correctly")
         }
 
         pub async fn setup_id_token_nonce(&self, header: &HeaderValue) {

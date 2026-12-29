@@ -311,11 +311,12 @@ async fn proxy(
         );
     }
 
+    // req.headers_mut().remove(AUTHORIZATION);
     let jwt: Option<SessionTokens> = session.get(SESSION_KEY_JWT).await.unwrap_or(None);
     if let Some(session_tokens) = jwt
         && session_tokens.access_token_expire_check() == ExpireCheckResult::Valid
     {
-        req.headers_mut().append(
+        req.headers_mut().insert(
             AUTHORIZATION,
             HeaderValue::from_bytes(format!("Bearer {}", session_tokens.access_token()).as_bytes())
                 .map_err(|e| {
@@ -395,4 +396,14 @@ pub(crate) fn public_router(
     }
 
     Ok(app)
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn test_does_not_proxy_authentication_header() {
+        todo!(
+            "If the incoming request contains an authentication header, it must not be forwarded"
+        );
+    }
 }

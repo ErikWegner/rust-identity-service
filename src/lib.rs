@@ -158,7 +158,7 @@ pub async fn run_ridser() -> Result<(), Box<dyn std::error::Error>> {
         }),
     };
 
-    let app = public_router(&session_layer, Arc::new(proxy_config), app_config.clone());
+    let public_routes = public_router(&session_layer, Arc::new(proxy_config), app_config.clone());
     let non_public_routes = non_public_router(client, &session_layer, app_config)?;
 
     let public_routes_listener = http::port_listener(http::Endpoint::Public).await?;
@@ -172,7 +172,7 @@ pub async fn run_ridser() -> Result<(), Box<dyn std::error::Error>> {
         .context("Retrieve nonpublic routes listening address")?;
 
     let t = prepare();
-    let app_service = app?.into_make_service();
+    let app_service = public_routes?.into_make_service();
 
     let public_shutdown_signal = await_signal(t.subscribe());
     let nonpublic_shutdown_signal = await_signal(t.subscribe());

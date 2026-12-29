@@ -84,7 +84,7 @@ pub(crate) async fn forwardauth(
     if let Some(session_tokens) = jwt
         && session_tokens.access_token_expire_check() == ExpireCheckResult::Valid
     {
-        headers.append(
+        headers.insert(
             AUTHORIZATION,
             HeaderValue::from_bytes(format!("Bearer {}", session_tokens.access_token()).as_bytes())
                 .map_err(|e| {
@@ -125,7 +125,7 @@ mod tests {
     async fn test_handles_anonymous_state() {
         // Arrange
         let m = MockSetup::new().await;
-        let app = m.router();
+        let app = m.non_public_router();
 
         // Act
         let response = app
@@ -161,12 +161,13 @@ mod tests {
     async fn test_handles_authenticated_state() {
         // Arrange
         let m = MockSetup::new().await;
-        let mut app = m.router();
-        let session_cookie = m.setup_authenticated_state(&mut app).await;
-        let csrftoken = m.get_csrf_token(&mut app, &session_cookie).await;
+        let mut public_router = m.router();
+        let session_cookie = m.setup_authenticated_state(&mut public_router).await;
+        let csrftoken = m.get_csrf_token(&mut public_router, &session_cookie).await;
+        let nonpublic_router = m.non_public_router();
 
         // Act
-        let response = app
+        let response = nonpublic_router
             .oneshot(
                 Request::builder()
                     .uri(FORWARDAUTHPATH)
@@ -195,14 +196,109 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_handles_get_without_csrf_token() {
+    async fn test_sends_single_authorization_header_when_anonymous() {
         // Arrange
         let m = MockSetup::new().await;
-        let mut app = m.router();
-        let session_cookie = m.setup_authenticated_state(&mut app).await;
+        let app = m.non_public_router();
 
         // Act
         let response = app
+            .oneshot(
+                Request::builder()
+                    .uri(FORWARDAUTHPATH)
+                    .header(AUTHORIZATION, "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let auth_headers = response
+            .headers()
+            .get_all(AUTHORIZATION)
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        let status = response.status();
+        let body = String::from_utf8(
+            response
+                .into_body()
+                .collect()
+                .await
+                .expect("collect")
+                .to_bytes()
+                .to_vec(),
+        )
+        .unwrap();
+
+        // Assert
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "response should be UNAUTHORIZED, but {body}"
+        );
+        assert_eq!(
+            auth_headers.len(),
+            0,
+            "Should not contain authentication header"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_sends_single_authorization_header_when_authenticated() {
+        // Arrange
+        let m = MockSetup::new().await;
+        let mut public_router = m.router();
+        let session_cookie = m.setup_authenticated_state(&mut public_router).await;
+        let csrftoken = m.get_csrf_token(&mut public_router, &session_cookie).await;
+        let nonpublic_router = m.non_public_router();
+
+        // Act
+        let response = nonpublic_router
+            .oneshot(
+                Request::builder()
+                    .uri(FORWARDAUTHPATH)
+                    .header(COOKIE, session_cookie)
+                    .header(FORWARDED_METHOD_HEADER, "post")
+                    .header(HEADER_KEY_CSRF_TOKEN, &csrftoken)
+                    .header(AUTHORIZATION, "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let auth_headers = response
+            .headers()
+            .get_all(AUTHORIZATION)
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        let status = response.status();
+        let body = String::from_utf8(
+            response
+                .into_body()
+                .collect()
+                .await
+                .expect("collect")
+                .to_bytes()
+                .to_vec(),
+        )
+        .unwrap();
+
+        // Assert
+        assert_eq!(status, StatusCode::OK, "response should be ok, but {body}");
+        assert_eq!(auth_headers.len(), 1, "Has only one auth header");
+    }
+
+    #[tokio::test]
+    async fn test_handles_get_without_csrf_token() {
+        // Arrange
+        let m = MockSetup::new().await;
+        let mut public_router = m.router();
+        let session_cookie = m.setup_authenticated_state(&mut public_router).await;
+        let nonpublic_router = m.non_public_router();
+
+        // Act
+        let response = nonpublic_router
             .oneshot(
                 Request::builder()
                     .uri(FORWARDAUTHPATH)
@@ -241,9 +337,10 @@ mod tests {
     async fn test_adds_auth_header_removes_cookie() -> Result<(), Box<dyn std::error::Error>> {
         // Arrange
         let m = MockSetup::new().await;
-        let mut app = m.router();
-        let session_cookie = m.setup_authenticated_state(&mut app).await;
-        let csrftoken = m.get_csrf_token(&mut app, &session_cookie).await;
+        let mut public_routes = m.router();
+        let non_public_routes = m.non_public_router();
+        let session_cookie = m.setup_authenticated_state(&mut public_routes).await;
+        let csrftoken = m.get_csrf_token(&mut public_routes, &session_cookie).await;
         let mut request_cookies = CookieJar::new();
         request_cookies.add_original(("keep_me", "keep_that_cookie"));
         request_cookies.add_original(("second", "another value to keep"));
@@ -260,7 +357,7 @@ mod tests {
         }
 
         // Act
-        let response = app
+        let response = non_public_routes
             .oneshot(req_builder.body(Body::empty()).unwrap())
             .await
             .unwrap();
@@ -311,9 +408,9 @@ mod tests {
     async fn test_removes_csrf_header() -> Result<(), Box<dyn std::error::Error>> {
         // Arrange
         let m = MockSetup::new().await;
-        let mut app = m.router();
-        let session_cookie = m.setup_authenticated_state(&mut app).await;
-        let csrftoken = m.get_csrf_token(&mut app, &session_cookie).await;
+        let mut public_router = m.router();
+        let session_cookie = m.setup_authenticated_state(&mut public_router).await;
+        let csrftoken = m.get_csrf_token(&mut public_router, &session_cookie).await;
         let additional_headers = vec![
             ("X-Custom-Header", "custom_value"),
             ("X-Another-Custom-Header", "another_custom_value"),
@@ -331,9 +428,10 @@ mod tests {
             req_builder = req_builder.header(header.0, header.1);
             added_custom_headers += 1;
         }
+        let nonpublic_router = m.non_public_router();
 
         // Act
-        let response = app
+        let response = nonpublic_router
             .oneshot(req_builder.body(Body::empty()).unwrap())
             .await
             .unwrap();
@@ -360,15 +458,9 @@ mod tests {
         for custom_header in &additional_headers {
             let h = headers.get(custom_header.0);
             assert!(
-                h.is_some(),
-                "Custom header '{}' should be present in the response",
+                h.is_none(),
+                "Custom header '{}' should not be present in the response",
                 custom_header.0
-            );
-            assert_eq!(
-                h.unwrap(),
-                custom_header.1,
-                "Custom header '{}' mismatch",
-                custom_header.0,
             );
         }
         assert!(
