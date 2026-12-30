@@ -3,8 +3,10 @@ use std::time::SystemTime;
 
 use axum::{
     Router,
-    extract::FromRef,
-    http::HeaderValue,
+    extract::{FromRef, Request},
+    http::{HeaderValue, header::CACHE_CONTROL},
+    middleware::{self, Next},
+    response::Response,
     routing::{get, post},
 };
 use constant_time_eq::constant_time_eq;
@@ -216,6 +218,17 @@ impl FromRef<AppConfigurationState> for Arc<ForwardAuthState> {
         app_state.forward_auth_state.clone()
     }
 }
+async fn no_cache(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    response
+        .headers_mut()
+        .entry(CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static(
+            "no-cache,no-store,must-revalidate",
+        ));
+    response
+}
+
 pub(crate) fn auth_routes(
     session_layer: &RidserSessionLayer,
     app_config: AppConfigurationState,
@@ -232,6 +245,7 @@ pub(crate) fn auth_routes(
         // backchannel logout comes from Keycloak without a session cookie.
         .route_layer(session_layer.clone())
         .route("/backchannel-logout", post(backchannel_logout))
+        .layer(middleware::from_fn(no_cache))
         .with_state(app_config)
 }
 
@@ -266,7 +280,7 @@ mod tests {
     use http_body_util::BodyExt;
     use hyper::{
         Request,
-        header::{COOKIE, LOCATION, SET_COOKIE},
+        header::{CACHE_CONTROL, COOKIE, LOCATION, SET_COOKIE},
     };
     use once_cell::sync::Lazy;
     use openidconnect::{
@@ -914,6 +928,50 @@ mod tests {
             let t: CsrfTokenResponse =
                 serde_json::from_str(body.as_str()).expect("CsrfTokenResponse deserialize");
             t.token().to_string()
+        }
+    }
+
+    #[tokio::test]
+    async fn test_public_auth_routes_set_cache_control_no_cache() {
+        // Arrange
+        let m = MockSetup::new().await;
+        let app = m.router();
+        let requests = [
+            ("GET", "/auth/status"),
+            ("POST", "/auth/csrftoken"),
+            (
+                "GET",
+                "/auth/login?app_uri=http%3A%2F%2Fexample.com&redirect_uri=http%3A%2F%2Fexample.org%2F&scope=openid",
+            ),
+            ("GET", "/auth/callback"),
+            ("POST", "/auth/refresh"),
+            ("GET", "/auth/logout"),
+            ("GET", "/auth/logoutcallback"),
+        ];
+
+        for (method, uri) in requests {
+            // Act
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+
+            // Assert
+            assert_eq!(
+                response
+                    .headers()
+                    .get(CACHE_CONTROL)
+                    .map(|value| value.to_str().unwrap()),
+                Some("no-cache,no-store,must-revalidate"),
+                "{method} {uri} should set Cache-Control: no-cache,no-store,must-revalidate"
+            );
         }
     }
 
