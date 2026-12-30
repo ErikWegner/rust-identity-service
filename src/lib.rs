@@ -7,8 +7,8 @@ use tracing::{debug, warn};
 
 use crate::{
     auth::{
-        AppConfigurationState, ForwardAuthState, LoginAppSettings, LogoutAppSettings,
-        LogoutBehavior, OIDCClient, RefreshLockManager,
+        AppConfigurationState, ForwardAuthState, LoginAppSettings, LogoutAppSettings, OIDCClient,
+        RefreshLockManager,
     },
     http::{ProxyConfig, non_public_router, public_router},
     session::redis_cons,
@@ -141,7 +141,6 @@ pub async fn run_ridser() -> Result<(), Box<dyn std::error::Error>> {
             client_id,
             logout_uri: env::var("RIDSER_LOGOUT_SSO_URI")
                 .context("Missing RIDSER_LOGOUT_SSO_URI")?,
-            _behavior: LogoutBehavior::FrontChannelLogoutWithIdToken,
             allowed_app_uris_match: env::var("RIDSER_LOGOUT_REDIRECT_APP_URIS")
                 .context("Missing RIDSER_LOGOUT_REDIRECT_APP_URIS")?
                 .split(',')

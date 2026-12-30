@@ -20,11 +20,6 @@ use super::SessionTokens;
 const COOKIE_NAME_LOGOUT_APP_URI: &str = "ridser_logout_app_uri";
 const LOGOUT_APP_URI_COOKIE_TTL: i64 = 60;
 
-#[derive(Clone, Debug)]
-pub enum LogoutBehavior {
-    FrontChannelLogoutWithIdToken,
-}
-
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct LogoutQueryParams {
     /// User accessible uri of the front end. After logout succeeds,
@@ -42,7 +37,6 @@ pub(crate) struct LogoutQueryParams {
 pub struct LogoutAppSettings {
     pub(crate) client_id: String,
     pub(crate) logout_uri: String,
-    pub(crate) _behavior: LogoutBehavior,
     pub(crate) allowed_app_uris_match: Vec<String>,
     pub(crate) same_site_setting: SameSiteSetting,
     pub(crate) cookie_path: String,

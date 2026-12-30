@@ -27,14 +27,13 @@ mod oidcclient;
 mod refresh;
 mod status;
 
-use crate::auth::callback::CallbackState;
-use crate::auth::login::LoginState;
-use crate::auth::refresh::RefreshState;
-use crate::session::RidserSessionLayer;
+use crate::{
+    auth::{callback::CallbackState, login::LoginState, refresh::RefreshState},
+    session::RidserSessionLayer,
+};
 pub(crate) use forwardauth::{ForwardAuthState, forwardauth};
 pub(crate) use login::LoginAppSettings;
 pub(crate) use logout::LogoutAppSettings;
-pub(crate) use logout::LogoutBehavior;
 pub(crate) use oidcclient::OIDCClient;
 pub(crate) use refresh::RefreshLockManager;
 
@@ -314,8 +313,7 @@ mod tests {
     };
 
     use super::{
-        AppConfigurationState, LoginAppSettings, OIDCClient,
-        logout::{LogoutAppSettings, LogoutBehavior},
+        AppConfigurationState, LoginAppSettings, OIDCClient, logout::LogoutAppSettings,
         random_alphanumeric_string,
     };
 
@@ -684,7 +682,6 @@ mod tests {
                 logout_app_settings: Arc::new(LogoutAppSettings {
                     client_id: self.client_id.clone(),
                     logout_uri: format!("{}/logout", self.mock_server.uri()),
-                    _behavior: LogoutBehavior::FrontChannelLogoutWithIdToken,
                     allowed_app_uris_match: vec![
                         "http://logout.example.com".to_string(),
                         "http://example.org/it/index".to_string(),
