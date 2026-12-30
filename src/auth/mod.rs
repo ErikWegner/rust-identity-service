@@ -4,8 +4,10 @@ use std::time::SystemTime;
 use axum::{
     Router,
     extract::FromRef,
+    http::HeaderValue,
     routing::{get, post},
 };
+use constant_time_eq::constant_time_eq;
 use openidconnect::{
     AccessToken, CsrfToken, Nonce, PkceCodeVerifier, RefreshToken, core::CoreIdToken, url::Url,
 };
@@ -241,6 +243,19 @@ pub(crate) fn random_alphanumeric_string(length: usize) -> String {
         .collect::<String>()
 }
 
+pub(crate) fn token_match(
+    request_csrf_token: Option<&HeaderValue>,
+    session_csrf_token: Option<&String>,
+) -> bool {
+    let Some(request_csrf_token) = request_csrf_token else {
+        return false;
+    };
+    let Some(session_csrf_token) = session_csrf_token else {
+        return false;
+    };
+    constant_time_eq(request_csrf_token.as_bytes(), session_csrf_token.as_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -278,7 +293,7 @@ mod tests {
     use crate::{
         auth::{
             ForwardAuthState, auth_routes, csrftoken::CsrfTokenResponse,
-            refresh::RefreshLockManager,
+            refresh::RefreshLockManager, token_match,
         },
         http::non_public_router,
         session::{RidserSessionLayer, SessionSetup, redis_cons},
@@ -900,5 +915,44 @@ mod tests {
                 serde_json::from_str(body.as_str()).expect("CsrfTokenResponse deserialize");
             t.token().to_string()
         }
+    }
+
+    #[test]
+    fn test_match_works_eq() {
+        let v = random_alphanumeric_string(12);
+        let request_csrf_token = Some(HeaderValue::from_str(&v).expect("Header value"));
+        let session_csrf_token = Some(v);
+        let r = token_match(request_csrf_token.as_ref(), session_csrf_token.as_ref());
+
+        assert_eq!(r, true);
+    }
+
+    #[test]
+    fn test_match_works_ne() {
+        let v = random_alphanumeric_string(12);
+        let request_csrf_token = Some(HeaderValue::from_str(&v).expect("Header value"));
+        let session_csrf_token = Some(v + "abc");
+        let r = token_match(request_csrf_token.as_ref(), session_csrf_token.as_ref());
+
+        assert_eq!(r, false);
+    }
+
+    #[test]
+    fn test_match_request_value_is_none() {
+        let request_csrf_token = None;
+        let session_csrf_token = Some(random_alphanumeric_string(12));
+        let r = token_match(request_csrf_token, session_csrf_token.as_ref());
+
+        assert_eq!(r, false);
+    }
+
+    #[test]
+    fn test_match_session_value_is_none() {
+        let v = random_alphanumeric_string(12);
+        let request_csrf_token = Some(HeaderValue::from_str(&v).expect("Header value"));
+        let session_csrf_token = None;
+        let r = token_match(request_csrf_token.as_ref(), session_csrf_token.as_ref());
+
+        assert_eq!(r, false);
     }
 }

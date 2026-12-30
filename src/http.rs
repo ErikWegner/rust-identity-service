@@ -27,7 +27,10 @@ use tower_sessions_redis_store::fred::clients::Pool;
 use tracing::{debug, error, warn};
 
 use crate::{
-    auth::{AppConfigurationState, ExpireCheckResult, SessionTokens, auth_routes, forwardauth},
+    auth::{
+        AppConfigurationState, ExpireCheckResult, SessionTokens, auth_routes, forwardauth,
+        token_match,
+    },
     monitoring::health_routes,
     session::{RidserSessionLayer, SESSION_KEY_CSRF_TOKEN, SESSION_KEY_JWT},
 };
@@ -282,7 +285,7 @@ async fn proxy(
             session.get(SESSION_KEY_CSRF_TOKEN).await.unwrap_or(None);
         if request_csrf_token.is_none()
             || session_csrf_token.is_none()
-            || request_csrf_token.unwrap().as_bytes() != session_csrf_token.unwrap().as_bytes()
+            || !token_match(request_csrf_token, session_csrf_token.as_ref())
         {
             return Err((StatusCode::FORBIDDEN, "Missing or invalid CSRF token").into_response());
         }

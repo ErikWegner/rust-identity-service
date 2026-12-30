@@ -19,6 +19,8 @@ use crate::{
     session::{SESSION_KEY_CSRF_TOKEN, SESSION_KEY_JWT},
 };
 
+use super::token_match;
+
 pub(crate) struct ForwardAuthState {
     pub(crate) cookie_name: String,
 }
@@ -59,7 +61,7 @@ pub(crate) async fn forwardauth(
             session.get(SESSION_KEY_CSRF_TOKEN).await.unwrap_or(None);
         if request_csrf_token.is_none()
             || session_csrf_token.is_none()
-            || request_csrf_token.unwrap().as_bytes() != session_csrf_token.unwrap().as_bytes()
+            || !token_match(request_csrf_token, session_csrf_token.as_ref())
         {
             return Err((StatusCode::FORBIDDEN, "Missing or invalid CSRF token").into_response());
         }
