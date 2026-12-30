@@ -3,9 +3,13 @@ use std::time::SystemTime;
 
 use axum::{
     Router,
-    extract::FromRef,
+    extract::{FromRef, Request},
+    http::{HeaderValue, header::CACHE_CONTROL},
+    middleware::{self, Next},
+    response::Response,
     routing::{get, post},
 };
+use constant_time_eq::constant_time_eq;
 use openidconnect::{
     AccessToken, CsrfToken, Nonce, PkceCodeVerifier, RefreshToken, core::CoreIdToken, url::Url,
 };
@@ -23,22 +27,21 @@ mod oidcclient;
 mod refresh;
 mod status;
 
-use crate::auth::callback::CallbackState;
-use crate::auth::login::LoginState;
-use crate::auth::refresh::RefreshState;
-use crate::session::RidserSessionLayer;
-pub(crate) use forwardauth::ForwardAuthState;
+use crate::{
+    auth::{callback::CallbackState, login::LoginState, refresh::RefreshState},
+    session::RidserSessionLayer,
+};
+pub(crate) use forwardauth::{ForwardAuthState, forwardauth};
 pub(crate) use login::LoginAppSettings;
 pub(crate) use logout::LogoutAppSettings;
-pub(crate) use logout::LogoutBehavior;
 pub(crate) use oidcclient::OIDCClient;
 pub(crate) use refresh::RefreshLockManager;
 
 use self::backchannel::BackchannelState;
 use self::logout::logout_callback;
 use self::{
-    backchannel::backchannel_logout, callback::callback, csrftoken::csrftoken,
-    forwardauth::forwardauth, login::login, logout::logout, refresh::refresh, status::status,
+    backchannel::backchannel_logout, callback::callback, csrftoken::csrftoken, login::login,
+    logout::logout, refresh::refresh, status::status,
 };
 
 #[derive(Debug, Clone)]
@@ -65,11 +68,18 @@ impl AuthorizeData {
     }
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) enum ExpireCheckResult {
+    Expired,
+    Valid,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct SessionTokens {
     access_token: String,
     refresh_token: Option<String>,
     id_token: String,
+    /// Unix time stamp when the token is expired.
     expires_at: SystemTime,
     refresh_expires_at: SystemTime,
     /// Keycloak (OP) session id from the ID token `sid` claim, used for
@@ -111,6 +121,7 @@ impl SessionTokens {
         self.refresh_token.as_ref().cloned()
     }
 
+    /// Checks if expires_at is greater than the given threshold
     pub(crate) fn ttl_gt(&self, threshold: u64) -> bool {
         let now = SystemTime::now();
         self.expires_at
@@ -118,6 +129,16 @@ impl SessionTokens {
             .map(|st| st.as_secs())
             .unwrap_or_default()
             > threshold
+    }
+
+    /// Checks if the access_token is expired.
+    pub(crate) fn access_token_expire_check(&self) -> ExpireCheckResult {
+        let now = SystemTime::now();
+        if self.expires_at > now {
+            ExpireCheckResult::Valid
+        } else {
+            ExpireCheckResult::Expired
+        }
     }
 }
 
@@ -196,12 +217,22 @@ impl FromRef<AppConfigurationState> for Arc<ForwardAuthState> {
         app_state.forward_auth_state.clone()
     }
 }
+async fn no_cache(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    response
+        .headers_mut()
+        .entry(CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static(
+            "no-cache,no-store,must-revalidate",
+        ));
+    response
+}
+
 pub(crate) fn auth_routes(
     session_layer: &RidserSessionLayer,
     app_config: AppConfigurationState,
 ) -> Router {
     Router::new()
-        .route("/", get(forwardauth))
         .route("/login", get(login))
         .route("/callback", get(callback))
         .route("/refresh", post(refresh))
@@ -213,6 +244,7 @@ pub(crate) fn auth_routes(
         // backchannel logout comes from Keycloak without a session cookie.
         .route_layer(session_layer.clone())
         .route("/backchannel-logout", post(backchannel_logout))
+        .layer(middleware::from_fn(no_cache))
         .with_state(app_config)
 }
 
@@ -222,6 +254,19 @@ pub(crate) fn random_alphanumeric_string(length: usize) -> String {
         .take(length)
         .map(char::from)
         .collect::<String>()
+}
+
+pub(crate) fn token_match(
+    request_csrf_token: Option<&HeaderValue>,
+    session_csrf_token: Option<&String>,
+) -> bool {
+    let Some(request_csrf_token) = request_csrf_token else {
+        return false;
+    };
+    let Some(session_csrf_token) = session_csrf_token else {
+        return false;
+    };
+    constant_time_eq(request_csrf_token.as_bytes(), session_csrf_token.as_bytes())
 }
 
 #[cfg(test)]
@@ -234,8 +279,9 @@ mod tests {
     use http_body_util::BodyExt;
     use hyper::{
         Request,
-        header::{COOKIE, LOCATION, SET_COOKIE},
+        header::{CACHE_CONTROL, COOKIE, LOCATION, SET_COOKIE},
     };
+    use oauth2::url::Url;
     use once_cell::sync::Lazy;
     use openidconnect::{
         AccessToken, Audience, AuthUrl, EmptyAdditionalClaims, EmptyAdditionalProviderMetadata,
@@ -259,13 +305,16 @@ mod tests {
     };
 
     use crate::{
-        auth::{ForwardAuthState, csrftoken::CsrfTokenResponse, refresh::RefreshLockManager},
+        auth::{
+            ForwardAuthState, auth_routes, csrftoken::CsrfTokenResponse,
+            refresh::RefreshLockManager, token_match,
+        },
+        http::non_public_router,
         session::{RidserSessionLayer, SessionSetup, redis_cons},
     };
 
     use super::{
-        AppConfigurationState, LoginAppSettings, OIDCClient, auth_routes,
-        logout::{LogoutAppSettings, LogoutBehavior},
+        AppConfigurationState, LoginAppSettings, OIDCClient, logout::LogoutAppSettings,
         random_alphanumeric_string,
     };
 
@@ -624,20 +673,22 @@ mod tests {
             }
         }
 
-        pub fn router(&self) -> Router {
+        fn mock_app_config(&self) -> AppConfigurationState {
             let redis_pool = self.redis_pool.clone();
-            let app_config = AppConfigurationState {
+            AppConfigurationState {
                 login_app_settings: Arc::new(LoginAppSettings::new(vec![
                     "http://example.com".to_string(),
                     "http://example.org/my/app/*".to_string(),
                 ])),
                 logout_app_settings: Arc::new(LogoutAppSettings {
                     client_id: self.client_id.clone(),
-                    logout_uri: format!("{}/logout", self.mock_server.uri()),
-                    _behavior: LogoutBehavior::FrontChannelLogoutWithIdToken,
+                    logout_uri: Url::parse(format!("{}/logout", self.mock_server.uri()).as_ref())
+                        .expect("mock_app_config logout_uri"),
                     allowed_app_uris_match: vec![
                         "http://logout.example.com".to_string(),
                         "http://example.org/it/index".to_string(),
+                        "http://final.example.com/index.html?action=logout&state=success"
+                            .to_string(),
                     ],
                     same_site_setting: crate::session::SameSiteSetting::None,
                     cookie_path: "/auth".to_string(),
@@ -648,8 +699,18 @@ mod tests {
                 forward_auth_state: Arc::new(ForwardAuthState {
                     cookie_name: self.cookie_name.clone(),
                 }),
-            };
+            }
+        }
+        pub fn router(&self) -> Router {
+            let app_config = self.mock_app_config();
             Router::new().nest("/auth", auth_routes(&self.session_layer, app_config))
+        }
+
+        pub fn non_public_router(&self) -> Router {
+            let redis_pool = self.redis_pool.clone();
+            let app_config = self.mock_app_config();
+            non_public_router(redis_pool, &self.session_layer, app_config)
+                .expect("Routes setup correctly")
         }
 
         pub async fn setup_id_token_nonce(&self, header: &HeaderValue) {
@@ -869,5 +930,88 @@ mod tests {
                 serde_json::from_str(body.as_str()).expect("CsrfTokenResponse deserialize");
             t.token().to_string()
         }
+    }
+
+    #[tokio::test]
+    async fn test_public_auth_routes_set_cache_control_no_cache() {
+        // Arrange
+        let m = MockSetup::new().await;
+        let app = m.router();
+        let requests = [
+            ("GET", "/auth/status"),
+            ("POST", "/auth/csrftoken"),
+            (
+                "GET",
+                "/auth/login?app_uri=http%3A%2F%2Fexample.com&redirect_uri=http%3A%2F%2Fexample.org%2F&scope=openid",
+            ),
+            ("GET", "/auth/callback"),
+            ("POST", "/auth/refresh"),
+            ("GET", "/auth/logout"),
+            ("GET", "/auth/logoutcallback"),
+        ];
+
+        for (method, uri) in requests {
+            // Act
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+
+            // Assert
+            assert_eq!(
+                response
+                    .headers()
+                    .get(CACHE_CONTROL)
+                    .map(|value| value.to_str().unwrap()),
+                Some("no-cache,no-store,must-revalidate"),
+                "{method} {uri} should set Cache-Control: no-cache,no-store,must-revalidate"
+            );
+        }
+    }
+
+    #[test]
+    fn test_match_works_eq() {
+        let v = random_alphanumeric_string(12);
+        let request_csrf_token = Some(HeaderValue::from_str(&v).expect("Header value"));
+        let session_csrf_token = Some(v);
+        let r = token_match(request_csrf_token.as_ref(), session_csrf_token.as_ref());
+
+        assert_eq!(r, true);
+    }
+
+    #[test]
+    fn test_match_works_ne() {
+        let v = random_alphanumeric_string(12);
+        let request_csrf_token = Some(HeaderValue::from_str(&v).expect("Header value"));
+        let session_csrf_token = Some(v + "abc");
+        let r = token_match(request_csrf_token.as_ref(), session_csrf_token.as_ref());
+
+        assert_eq!(r, false);
+    }
+
+    #[test]
+    fn test_match_request_value_is_none() {
+        let request_csrf_token = None;
+        let session_csrf_token = Some(random_alphanumeric_string(12));
+        let r = token_match(request_csrf_token, session_csrf_token.as_ref());
+
+        assert_eq!(r, false);
+    }
+
+    #[test]
+    fn test_match_session_value_is_none() {
+        let v = random_alphanumeric_string(12);
+        let request_csrf_token = Some(HeaderValue::from_str(&v).expect("Header value"));
+        let session_csrf_token = None;
+        let r = token_match(request_csrf_token.as_ref(), session_csrf_token.as_ref());
+
+        assert_eq!(r, false);
     }
 }

@@ -10,6 +10,11 @@ http:
       entryPoints:
         - ridser
       service: ridser
+    ridsernonpublic:
+      rule: PathPrefix(`/`)
+      entryPoints:
+        - ridsernonpublic
+      service: ridsernonpublic
     ridser-forward-auth-route:
       rule: PathPrefix(`/api/fwauth`)
       entryPoints:
@@ -27,7 +32,7 @@ http:
   middlewares:
     ridser-forward-auth-middleware:
       forwardAuth:
-        address: "http://ridser:3000/auth"
+        address: "http://ridser:3009/auth"
         authResponseHeaders:
           - "Authorization"
           - "Cookie"
@@ -41,6 +46,10 @@ http:
       loadBalancer:
         servers:
           - url: "http://ridser:3000"
+    ridsernonpublic:
+      loadBalancer:
+        servers:
+          - url: "http://ridser:3009"
     rsecho:
       loadBalancer:
         servers:

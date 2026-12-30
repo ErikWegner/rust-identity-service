@@ -270,6 +270,7 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use oauth2::url::Url;
     use openidconnect::{
         JsonWebKeyId, JsonWebKeySet, PrivateSigningKey,
         core::{
@@ -785,7 +786,7 @@ mod tests {
         use crate::{
             auth::{
                 AppConfigurationState, ForwardAuthState, LoginAppSettings, LogoutAppSettings,
-                LogoutBehavior, RefreshLockManager, auth_routes, random_alphanumeric_string,
+                RefreshLockManager, auth_routes, random_alphanumeric_string,
             },
             session::{SameSiteSetting, SessionSetup, redis_cons},
         };
@@ -825,8 +826,7 @@ mod tests {
             ])),
             logout_app_settings: Arc::new(LogoutAppSettings {
                 client_id: "test-client".to_string(),
-                logout_uri: "http://example.com/logout".to_string(),
-                _behavior: LogoutBehavior::FrontChannelLogoutWithIdToken,
+                logout_uri: Url::parse("http://example.com/logout").expect("Test logout uri"),
                 allowed_app_uris_match: vec!["http://example.com".to_string()],
                 same_site_setting: SameSiteSetting::None,
                 cookie_path: "/auth".to_string(),

@@ -1,16 +1,17 @@
 use std::{env, sync::Arc};
 
 use anyhow::{Context, Result};
+use oauth2::url::Url;
 use session::{SameSiteSetting, SessionSetup};
-use tokio::signal;
+use tokio::{signal, sync::broadcast};
 use tracing::{debug, warn};
 
 use crate::{
     auth::{
-        AppConfigurationState, ForwardAuthState, LoginAppSettings, LogoutAppSettings,
-        LogoutBehavior, OIDCClient, RefreshLockManager,
+        AppConfigurationState, ForwardAuthState, LoginAppSettings, LogoutAppSettings, OIDCClient,
+        RefreshLockManager,
     },
-    http::{ProxyConfig, app},
+    http::{ProxyConfig, non_public_router, public_router},
     session::redis_cons,
 };
 
@@ -19,6 +20,26 @@ mod http;
 mod monitoring;
 mod session;
 
+fn prepare() -> broadcast::Sender<()> {
+    let (tx, _) = broadcast::channel::<()>(3);
+    let tx2 = tx.clone();
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        let _ = tx2.send(());
+    });
+
+    tx
+}
+
+async fn await_signal(mut rx: broadcast::Receiver<()>) {
+    loop {
+        match rx.recv().await {
+            Ok(_) => break,
+            Err(broadcast::error::RecvError::Closed) => break,
+            Err(broadcast::error::RecvError::Lagged(_)) => {}
+        }
+    }
+}
 async fn shutdown_signal() {
     let ctrl_c = async {
         signal::ctrl_c()
@@ -109,6 +130,7 @@ pub async fn run_ridser() -> Result<(), Box<dyn std::error::Error>> {
         .context("Missing RIDSER_SESSION_REFRESH_THRESHOLD")?
         .parse::<_>()
         .context("Cannot parse RIDSER_SESSION_REFRESH_THRESHOLD")?;
+
     let app_config = AppConfigurationState {
         login_app_settings: Arc::new(LoginAppSettings::new(
             env::var("RIDSER_LOGIN_REDIRECT_APP_URIS")
@@ -119,9 +141,10 @@ pub async fn run_ridser() -> Result<(), Box<dyn std::error::Error>> {
         )),
         logout_app_settings: Arc::new(LogoutAppSettings {
             client_id,
-            logout_uri: env::var("RIDSER_LOGOUT_SSO_URI")
-                .context("Missing RIDSER_LOGOUT_SSO_URI")?,
-            _behavior: LogoutBehavior::FrontChannelLogoutWithIdToken,
+            logout_uri: Url::parse(
+                &env::var("RIDSER_LOGOUT_SSO_URI").context("Missing RIDSER_LOGOUT_SSO_URI")?,
+            )
+            .context("Invalid RIDSER_LOGOUT_SSO_URI")?,
             allowed_app_uris_match: env::var("RIDSER_LOGOUT_REDIRECT_APP_URIS")
                 .context("Missing RIDSER_LOGOUT_REDIRECT_APP_URIS")?
                 .split(',')
@@ -138,17 +161,46 @@ pub async fn run_ridser() -> Result<(), Box<dyn std::error::Error>> {
         }),
     };
 
-    let app = app(&session_layer, Arc::new(proxy_config), client, app_config);
+    let public_routes = public_router(&session_layer, Arc::new(proxy_config), app_config.clone());
+    let non_public_routes = non_public_router(client, &session_layer, app_config)?;
 
-    let listener = http::port_listener().await?;
-    let bind_addr = listener
+    let public_routes_listener = http::port_listener(http::Endpoint::Public).await?;
+    let public_routes_bind_addr = public_routes_listener
         .local_addr()
-        .context("Retrieve listening address")?;
-    tracing::info!("💈 Listening on http://{}", &bind_addr);
+        .context("Retrieve public routes listening address")?;
 
-    axum::serve(listener, app?.into_make_service())
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .context("error running server")?;
+    let nonpublic_routes_listener = http::port_listener(http::Endpoint::Nonpublic).await?;
+    let nonpublic_routes_bind_addr = nonpublic_routes_listener
+        .local_addr()
+        .context("Retrieve nonpublic routes listening address")?;
+
+    let t = prepare();
+    let app_service = public_routes?.into_make_service();
+
+    let public_shutdown_signal = await_signal(t.subscribe());
+    let nonpublic_shutdown_signal = await_signal(t.subscribe());
+
+    let nonpublic_routes_handle = tokio::spawn(async move {
+        tracing::info!(
+            "💈 Nonpublic endpoints available at http://{}",
+            &nonpublic_routes_bind_addr
+        );
+        axum::serve(nonpublic_routes_listener, non_public_routes)
+            .with_graceful_shutdown(nonpublic_shutdown_signal)
+            .await
+            .context("error running nonpublic routes server")
+    });
+    let public_routes_handle = tokio::spawn(async move {
+        tracing::info!(
+            "💈 Public endpoints available at http://{}",
+            &public_routes_bind_addr
+        );
+        axum::serve(public_routes_listener, app_service)
+            .with_graceful_shutdown(public_shutdown_signal)
+            .await
+            .context("error running server")
+    });
+    let _ = nonpublic_routes_handle.await?;
+    let _ = public_routes_handle.await?;
     Ok(())
 }

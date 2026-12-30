@@ -6,6 +6,7 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
 };
 use axum_macros::debug_handler;
+use constant_time_eq::constant_time_eq;
 use oauth2::reqwest::Url;
 use serde::Deserialize;
 use tower_sessions::Session;
@@ -77,7 +78,10 @@ pub(crate) async fn callback(
         })?
         .ok_or_else(|| (StatusCode::BAD_REQUEST, "Invalid session").into_response())?;
     let _: Result<Option<()>, _> = session.remove("ridser_logincallback_parameters").await;
-    if callback_query_params.state != login_callback_session_params.csrf_token {
+    if !constant_time_eq(
+        callback_query_params.state.as_bytes(),
+        login_callback_session_params.csrf_token.as_bytes(),
+    ) {
         return Err((StatusCode::BAD_REQUEST, "Invalid request").into_response());
     }
 
