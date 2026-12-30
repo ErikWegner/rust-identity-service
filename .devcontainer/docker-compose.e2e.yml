@@ -4,6 +4,7 @@ services:
     ports:
       - "8101:8101"
       - "3000:3000"
+      - "3009:3009"
     command:
       # Dashboard
       - "--api=true"
@@ -16,6 +17,8 @@ services:
       - "--entrypoints.keycloak.http.tls=true"
       - "--entrypoints.ridser.address=:3000"
       - "--entrypoints.ridser.http.tls=true"
+      - "--entrypoints.ridsernonpublic.address=:3009"
+      - "--entrypoints.ridsernonpublic.http.tls=true"
       # Observability
       - "--log.level=DEBUG"
       - "--accesslog=true"
