@@ -38,18 +38,21 @@ pub(crate) async fn forwardauth(
         return Err((StatusCode::UNAUTHORIZED, "Unauthorized").into_response());
     }
 
-    let req_method = headers.get(FORWARDED_METHOD_HEADER);
-    if req_method.is_none() {
-        return Err((
+    let req_method = headers.get(FORWARDED_METHOD_HEADER).ok_or_else(|| {
+        (
             StatusCode::BAD_REQUEST,
-            "Missing {FORWARDED_METHOD_HEADER} header",
+            format!("Missing {FORWARDED_METHOD_HEADER} header"),
         )
-            .into_response());
-    }
-    if let Some(method_value) = req_method
-        && let Ok(method) = method_value.to_str()
-        && method.to_uppercase() != "GET"
-    {
+            .into_response()
+    })?;
+    let method = req_method.to_str().map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("Invalid {FORWARDED_METHOD_HEADER} header"),
+        )
+            .into_response()
+    })?;
+    if method.to_uppercase() != "GET" {
         // Check CSRF token
         let request_csrf_token = req.headers().get(HEADER_KEY_CSRF_TOKEN);
         let session_csrf_token: Option<String> =
@@ -468,5 +471,85 @@ mod tests {
             "CSRF token should have been removed"
         );
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_rejects_missing_forwarded_method_header() {
+        // Arrange
+        let m = MockSetup::new().await;
+        let mut public_router = m.router();
+        let session_cookie = m.setup_authenticated_state(&mut public_router).await;
+        let csrftoken = m.get_csrf_token(&mut public_router, &session_cookie).await;
+        let nonpublic_router = m.non_public_router();
+
+        // Act
+        let response = nonpublic_router
+            .oneshot(
+                Request::builder()
+                    .uri(FORWARDAUTHPATH)
+                    .header(COOKIE, session_cookie)
+                    .header(HEADER_KEY_CSRF_TOKEN, &csrftoken)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = String::from_utf8(
+            response
+                .into_body()
+                .collect()
+                .await
+                .expect("collect")
+                .to_bytes()
+                .to_vec(),
+        )
+        .unwrap();
+
+        // Assert
+        assert_eq!(status, StatusCode::BAD_REQUEST, "Must not pass. {body}");
+        assert_eq!(body, format!("Missing {FORWARDED_METHOD_HEADER} header"));
+    }
+
+    #[tokio::test]
+    async fn test_rejects_invalid_utf8_forwarded_method_header() {
+        // Arrange
+        let m = MockSetup::new().await;
+        let mut public_router = m.router();
+        let session_cookie = m.setup_authenticated_state(&mut public_router).await;
+        let csrftoken = m.get_csrf_token(&mut public_router, &session_cookie).await;
+        let nonpublic_router = m.non_public_router();
+
+        // Act
+        let response = nonpublic_router
+            .oneshot(
+                Request::builder()
+                    .uri(FORWARDAUTHPATH)
+                    .header(COOKIE, session_cookie)
+                    .header(
+                        FORWARDED_METHOD_HEADER,
+                        axum::http::HeaderValue::from_bytes(b"\xc3\x28").expect("Header"),
+                    )
+                    .header(HEADER_KEY_CSRF_TOKEN, &csrftoken)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = String::from_utf8(
+            response
+                .into_body()
+                .collect()
+                .await
+                .expect("collect")
+                .to_bytes()
+                .to_vec(),
+        )
+        .unwrap();
+
+        // Assert
+        assert_eq!(status, StatusCode::BAD_REQUEST, "Must not pass. {body}");
+        assert_eq!(body, format!("Invalid {FORWARDED_METHOD_HEADER} header"));
     }
 }
