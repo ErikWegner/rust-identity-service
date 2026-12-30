@@ -295,27 +295,6 @@ This endpoint is called by the OIDC provider (or the browser) after SSO logout c
 
 ---
 
-### `GET /auth/` — Forward Auth (Traefik Integration)
-
-Used by Traefik's `ForwardAuth` middleware. Not called by the SPA directly.
-
-**Required Header:**
-
-| Header               | Description                                                  |
-| -------------------- | ------------------------------------------------------------ |
-| `X-Forwarded-Method` | The HTTP method of the original request (e.g. `GET`, `POST`) |
-
-**Behavior:**
-
-- Returns `401` if no valid session
-- For non-GET methods, validates `x-csrf-token` header against session
-- Strips the session cookie from forwarded headers
-- Injects `Authorization: Bearer {access_token}`
-- Strips `x-csrf-token` header
-- Returns `200 OK` with modified headers that Traefik applies to the upstream request
-
----
-
 ### `/api/{*path}` — Proxy
 
 All methods (GET, POST, PUT, PATCH, DELETE, OPTIONS) on `/api/{*path}` are proxied to the backend target(s).
@@ -354,6 +333,27 @@ fetch("/api/users", {
   body: JSON.stringify({ name: "Alice" }),
 });
 ```
+
+---
+
+### `GET /auth` — Forward Auth (Traefik Integration)
+
+Used by Traefik's `ForwardAuth` middleware. Not called by the SPA directly. The URL is available only on the nonpublic endpoint.
+
+**Required Header:**
+
+| Header               | Description                                                  |
+| -------------------- | ------------------------------------------------------------ |
+| `X-Forwarded-Method` | The HTTP method of the original request (e.g. `GET`, `POST`) |
+
+**Behavior:**
+
+- Returns `401` if no valid session
+- For non-GET methods, validates `x-csrf-token` header against session
+- Strips the session cookie from forwarded headers
+- Injects `Authorization: Bearer {access_token}`
+- Strips `x-csrf-token` header
+- Returns `200 OK` with modified headers that Traefik applies to the upstream request
 
 ---
 
@@ -573,12 +573,12 @@ async function startRefreshMonitor() {
 | `/auth/csrftoken`      | `200`  | Always succeeds (empty token if unauthenticated) |
 | `/auth/logout`         | `303`  | Always redirects (no validation errors)          |
 | `/auth/logoutcallback` | `400`  | `app_uri` not in logout allowlist                |
-| `/auth/` (ForwardAuth) | `400`  | Missing `X-Forwarded-Method` header              |
-| `/auth/` (ForwardAuth) | `401`  | No session                                       |
-| `/auth/` (ForwardAuth) | `403`  | CSRF token missing/invalid (non-GET)             |
 | `/api/{*path}`         | `403`  | CSRF token missing/invalid (non-GET)             |
 | `/api/{*path}`         | `400`  | Invalid proxy URI configuration                  |
 | `/api/{*path}`         | `500`  | Proxy request failed                             |
+| `/auth` (ForwardAuth)  | `400`  | Missing `X-Forwarded-Method` header              |
+| `/auth` (ForwardAuth)  | `401`  | No session                                       |
+| `/auth` (ForwardAuth)  | `403`  | CSRF token missing/invalid (non-GET)             |
 
 ---
 
