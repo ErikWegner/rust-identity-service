@@ -102,7 +102,6 @@ pub(crate) async fn forwardauth(
                 })?,
         );
     }
-    headers.remove(HEADER_KEY_CSRF_TOKEN);
 
     Ok((headers, "OK"))
 }
