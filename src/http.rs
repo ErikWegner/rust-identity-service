@@ -126,6 +126,7 @@ pub(crate) enum Endpoint {
 }
 
 impl Endpoint {
+    /// Provide the name of the environment variable for the port.
     fn port_varname(&self) -> &'static str {
         match self {
             Endpoint::Public => "RIDSER_BIND_PORT",
@@ -133,17 +134,27 @@ impl Endpoint {
         }
     }
 
+    /// Provide the name of the environment variable for the interface address.
     fn address_varname(&self) -> &'static str {
         match self {
             Endpoint::Public => "RIDSER_BIND_ADDRESS",
             Endpoint::Nonpublic => "RIDSER_NONPUBLIC_BIND_ADDRESS",
         }
     }
+
+    /// Provide a fallback string if no port is configured.
+    fn default_port(&self) -> &'static str {
+        match self {
+            Endpoint::Public => "3000",
+            Endpoint::Nonpublic => "3009",
+        }
+    }
 }
 
 pub(crate) async fn port_listener(endpoint: Endpoint) -> Result<tokio::net::TcpListener> {
     let port_varname = endpoint.port_varname();
-    let port_str = dotenvy::var(port_varname).unwrap_or_else(|_| String::from("3000"));
+    let port_str =
+        dotenvy::var(port_varname).unwrap_or_else(|_| String::from(endpoint.default_port()));
     let port_parsed = port_str
         .parse::<u16>()
         .with_context(|| format!("{port_varname} must be a number between 0 and 65535"))?;
@@ -164,28 +175,34 @@ pub(crate) async fn port_listener(endpoint: Endpoint) -> Result<tokio::net::TcpL
             format!("Failed to bind to the specified address {address} and port {port_parsed}")
         }),
 
-        // Without an address, bind to all interfaces
-        None => {
-            // Try to bind to a IPv6 address if available, falling back to IPv4
-            let listener = tokio::net::TcpListener::bind(SocketAddr::new(
-                IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED),
-                port_parsed,
-            ))
-            .await;
+        None => match endpoint {
+            // Without an address, bind to all interfaces for the public routes
+            Endpoint::Public => {
+                // Try to bind to a IPv6 address if available, falling back to IPv4
+                let listener = tokio::net::TcpListener::bind(SocketAddr::new(
+                    IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED),
+                    port_parsed,
+                ))
+                .await;
 
-            if let Ok(listener) = listener {
-                return Ok(listener);
+                if let Ok(listener) = listener {
+                    return Ok(listener);
+                }
+
+                tokio::net::TcpListener::bind(SocketAddr::new(
+                    IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+                    port_parsed,
+                ))
+                .await
+                .with_context(|| {
+                    format!("Failed to bind to the specified address and port {port_parsed}")
+                })
             }
-
-            tokio::net::TcpListener::bind(SocketAddr::new(
-                IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
-                port_parsed,
-            ))
-            .await
-            .with_context(|| {
-                format!("Failed to bind to the specified address and port {port_parsed}")
-            })
-        }
+            // Without an address, deny configuration for the nonpublic routes
+            Endpoint::Nonpublic => {
+                bail!("Nonpublic bind address must be set as {address_varname}")
+            }
+        },
     }
 }
 
