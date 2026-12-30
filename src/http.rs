@@ -443,7 +443,7 @@ mod tests {
 
     async fn test_session_layer() -> RidserSessionLayer {
         let redis_url = std::env::var("RIDSER_TEST_REDIS_URL")
-            .unwrap_or_else(|_| "redis://localhost:6379".to_string());
+            .unwrap_or_else(|_| "redis://redis:6379".to_string());
         let (store, _pool) = redis_cons(&redis_url).await.expect("redis connection");
         let setup = SessionSetup {
             secret: SESSION_SECRET.to_string(),
