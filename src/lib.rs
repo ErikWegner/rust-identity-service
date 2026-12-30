@@ -1,6 +1,7 @@
 use std::{env, sync::Arc};
 
 use anyhow::{Context, Result};
+use oauth2::url::Url;
 use session::{SameSiteSetting, SessionSetup};
 use tokio::{signal, sync::broadcast};
 use tracing::{debug, warn};
@@ -129,6 +130,7 @@ pub async fn run_ridser() -> Result<(), Box<dyn std::error::Error>> {
         .context("Missing RIDSER_SESSION_REFRESH_THRESHOLD")?
         .parse::<_>()
         .context("Cannot parse RIDSER_SESSION_REFRESH_THRESHOLD")?;
+
     let app_config = AppConfigurationState {
         login_app_settings: Arc::new(LoginAppSettings::new(
             env::var("RIDSER_LOGIN_REDIRECT_APP_URIS")
@@ -139,8 +141,10 @@ pub async fn run_ridser() -> Result<(), Box<dyn std::error::Error>> {
         )),
         logout_app_settings: Arc::new(LogoutAppSettings {
             client_id,
-            logout_uri: env::var("RIDSER_LOGOUT_SSO_URI")
-                .context("Missing RIDSER_LOGOUT_SSO_URI")?,
+            logout_uri: Url::parse(
+                &env::var("RIDSER_LOGOUT_SSO_URI").context("Missing RIDSER_LOGOUT_SSO_URI")?,
+            )
+            .context("Invalid RIDSER_LOGOUT_SSO_URI")?,
             allowed_app_uris_match: env::var("RIDSER_LOGOUT_REDIRECT_APP_URIS")
                 .context("Missing RIDSER_LOGOUT_REDIRECT_APP_URIS")?
                 .split(',')

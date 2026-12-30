@@ -281,6 +281,7 @@ mod tests {
         Request,
         header::{CACHE_CONTROL, COOKIE, LOCATION, SET_COOKIE},
     };
+    use oauth2::url::Url;
     use once_cell::sync::Lazy;
     use openidconnect::{
         AccessToken, Audience, AuthUrl, EmptyAdditionalClaims, EmptyAdditionalProviderMetadata,
@@ -681,10 +682,13 @@ mod tests {
                 ])),
                 logout_app_settings: Arc::new(LogoutAppSettings {
                     client_id: self.client_id.clone(),
-                    logout_uri: format!("{}/logout", self.mock_server.uri()),
+                    logout_uri: Url::parse(format!("{}/logout", self.mock_server.uri()).as_ref())
+                        .expect("mock_app_config logout_uri"),
                     allowed_app_uris_match: vec![
                         "http://logout.example.com".to_string(),
                         "http://example.org/it/index".to_string(),
+                        "http://final.example.com/index.html?action=logout&state=success"
+                            .to_string(),
                     ],
                     same_site_setting: crate::session::SameSiteSetting::None,
                     cookie_path: "/auth".to_string(),

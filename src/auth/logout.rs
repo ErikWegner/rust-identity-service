@@ -8,6 +8,7 @@ use axum::{
 use axum_extra::extract::CookieJar;
 use axum_macros::debug_handler;
 use cookie::Cookie;
+use oauth2::url::Url;
 use serde::Deserialize;
 use time::Duration;
 use tower_sessions::Session;
@@ -36,7 +37,7 @@ pub(crate) struct LogoutQueryParams {
 #[derive(Debug)]
 pub struct LogoutAppSettings {
     pub(crate) client_id: String,
-    pub(crate) logout_uri: String,
+    pub(crate) logout_uri: Url,
     pub(crate) allowed_app_uris_match: Vec<String>,
     pub(crate) same_site_setting: SameSiteSetting,
     pub(crate) cookie_path: String,
@@ -58,17 +59,22 @@ pub(crate) async fn logout(
     let app_uri = &logout_query_params.app_uri;
     let redirect_uri = &logout_query_params.redirect_uri;
 
-    let logout_uri = &logout_app_settings.logout_uri;
+    let mut logout_uri = logout_app_settings.logout_uri.clone();
     let session_tokens: Option<SessionTokens> = session.get(SESSION_KEY_JWT).await.unwrap_or(None);
     let id_token = session_tokens.map(|st| st.id_token).unwrap_or_default();
-    let uri = if id_token.is_empty() {
-        format!(
-            "{logout_uri}?post_logout_redirect_uri={redirect_uri}&client_id={}",
-            logout_app_settings.client_id
-        )
+    logout_uri
+        .query_pairs_mut()
+        .append_pair("post_logout_redirect_uri", redirect_uri);
+    if id_token.is_empty() {
+        logout_uri
+            .query_pairs_mut()
+            .append_pair("client_id", &logout_app_settings.client_id);
     } else {
-        format!("{logout_uri}?id_token_hint={id_token}&post_logout_redirect_uri={redirect_uri}")
+        logout_uri
+            .query_pairs_mut()
+            .append_pair("id_token_hint", &id_token);
     };
+    let idp_logout_uri = logout_uri.to_string();
 
     let app_uri_cookie = Cookie::build((COOKIE_NAME_LOGOUT_APP_URI, app_uri.as_str()))
         .path(logout_app_settings.cookie_path.as_str())
@@ -87,7 +93,7 @@ pub(crate) async fn logout(
     (
         StatusCode::SEE_OTHER,
         [
-            ("location", uri.as_str()),
+            ("location", idp_logout_uri.as_str()),
             ("set-cookie", &app_uri_cookie.to_string()),
         ],
     )
@@ -386,6 +392,117 @@ mod tests {
         .unwrap();
 
         // Assert
+        assert_eq!(
+            status,
+            StatusCode::SEE_OTHER,
+            "response should be redirect, but {body}"
+        );
+        assert_eq!(
+            Some(app_uri.to_string()),
+            location,
+            "Should redirect to the app uri"
+        );
+        assert!(
+            cookie.contains("Max-Age=0"),
+            "Cookie should be marked to be expired, but {cookie}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_handles_app_redirect_uri_encode() {
+        // Arrange
+        let m = MockSetup::new().await;
+        let mut app = m.router();
+        let session_cookie = m.setup_authenticated_state(&mut app).await;
+        let app_uri = "http://final.example.com/index.html?action=logout&state=success".to_string();
+
+        // Act - call logout
+        let logout_response = ServiceExt::<Request<Body>>::ready(&mut app)
+            .await
+            .unwrap()
+            .call(
+                Request::builder()
+                    .uri(format!(
+                        "/auth/logout?app_uri=http%3A%2F%2Ffinal.example.com%2Findex.html%3Faction%3Dlogout%26state%3Dsuccess&redirect_uri=http%3A%2F%2Fexample.com%2Fauth%2Flogoutcallback%3Fcount%3D1"
+                    ))
+                    .header(COOKIE, session_cookie.clone())
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        let logout_sso_response_location = logout_response
+            .headers()
+            .get(LOCATION)
+            .map(|hv| hv.to_str().unwrap().to_string());
+        let logout_set_cookie = logout_response
+            .headers()
+            .get(SET_COOKIE)
+            .map(|hv| hv.to_str().unwrap().to_string())
+            .unwrap_or_default();
+
+        // Extract the app_uri cookie value from Set-Cookie header
+        let app_uri_cookie_value = logout_set_cookie
+            .split(';')
+            .find(|part| part.trim().starts_with("ridser_logout_app_uri="))
+            .map(|part| {
+                part.trim()
+                    .strip_prefix("ridser_logout_app_uri=")
+                    .unwrap()
+                    .to_string()
+            })
+            .unwrap_or_default();
+
+        // Act - call logoutcallback with the app_uri cookie
+        let response = ServiceExt::<Request<Body>>::ready(&mut app)
+            .await
+            .unwrap()
+            .call(
+                Request::builder()
+                    .uri("/auth/logoutcallback".to_string())
+                    .header(
+                        COOKIE,
+                        format!("ridser_logout_app_uri={app_uri_cookie_value}"),
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        let status = response.status();
+        let location = response
+            .headers()
+            .get(LOCATION)
+            .map(|hv| hv.to_str().unwrap().to_string());
+        let cookie = response
+            .headers()
+            .get(SET_COOKIE)
+            .map(|hv| hv.to_str().unwrap().to_string())
+            .unwrap_or_default();
+        let body = String::from_utf8(
+            response
+                .into_body()
+                .collect()
+                .await
+                .expect("collect")
+                .to_bytes()
+                .to_vec(),
+        )
+        .unwrap();
+
+        // Assert
+        assert_eq!(
+            logout_sso_response_location.and_then(|s| {
+                // Treat location header as string to capture the URI encoding
+                let (_, b) = s.rsplit_once("post_logout_redirect_uri=")?;
+                let (a, _) = b.split_once("&")?;
+                Some(a.to_string())
+            }),
+            Some("http%3A%2F%2Fexample.com%2Fauth%2Flogoutcallback%3Fcount%3D1".to_string()),
+            "Match post_logout_redirect_uri"
+        );
         assert_eq!(
             status,
             StatusCode::SEE_OTHER,
